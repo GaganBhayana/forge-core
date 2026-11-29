@@ -1,0 +1,61 @@
+{
+  "action": "completed",
+  "check_suite": {
+    "id": 118578147,
+    "head_branch": "fix-greeting",
+    "head_sha": "6dcb09b5b57875f334f61aebed695e2e4193db5e",
+    "status": "completed",
+    "conclusion": "success",
+    "before": "553c2077f0edc3d5dc5d17262f6aa498e69d6f8e",
+    "after": "6dcb09b5b57875f334f61aebed695e2e4193db5e",
+    "pull_requests": [
+      {
+        "number": 42,
+        "url": "https://api.github.com/repos/octo-org/hello-world/pulls/42",
+        "head": {
+          "ref": "fix-greeting",
+          "sha": "6dcb09b5b57875f334f61aebed695e2e4193db5e",
+          "repo": {
+            "id": 1296269
+          }
+        },
+        "base": {
+          "ref": "main",
+          "sha": "553c2077f0edc3d5dc5d17262f6aa498e69d6f8e",
+          "repo": {
+            "id": 1296269
+          }
+        }
+      }
+    ],
+    "app": {
+      "id": 2,
+      "slug": "github-actions"
+    }
+  },
+  "repository": {
+    "id": 1296269,
+    "node_id": "MDEwOlJlcG9zaXRvcnkxMjk2MjY5",
+    "name": "hello-world",
+    "full_name": "octo-org/hello-world",
+    "private": false,
+    "owner": {
+      "login": "octo-org",
+      "id": 6811672,
+      "type": "Organization",
+      "site_admin": false
+    },
+    "html_url": "https://github.com/octo-org/hello-world",
+    "default_branch": "main"
+  },
+  "sender": {
+    "login": "octocat",
+    "id": 583231,
+    "type": "User",
+    "site_admin": false
+  },
+  "installation": {
+    "id": 12345678,
+    "node_id": "MDIzOkludGVncmF0aW9uSW5zdGFsbGF0aW9uMTIzNDU2Nzg="
+  }
+}

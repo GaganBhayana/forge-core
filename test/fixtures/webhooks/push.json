@@ -1,0 +1,59 @@
+{
+  "ref": "refs/heads/main",
+  "before": "553c2077f0edc3d5dc5d17262f6aa498e69d6f8e",
+  "after": "6dcb09b5b57875f334f61aebed695e2e4193db5e",
+  "created": false,
+  "deleted": false,
+  "forced": false,
+  "base_ref": null,
+  "compare": "https://github.com/octo-org/hello-world/compare/553c2077f0ed...6dcb09b5b578",
+  "commits": [
+    {
+      "id": "6dcb09b5b57875f334f61aebed695e2e4193db5e",
+      "tree_id": "f9d2a07e9488b91af2641b26b9407fe22a451433",
+      "distinct": true,
+      "message": "Fix the greeting",
+      "timestamp": "2026-11-28T10:00:00Z",
+      "added": [],
+      "removed": [],
+      "modified": [
+        "README.md"
+      ]
+    }
+  ],
+  "head_commit": {
+    "id": "6dcb09b5b57875f334f61aebed695e2e4193db5e",
+    "tree_id": "f9d2a07e9488b91af2641b26b9407fe22a451433",
+    "distinct": true,
+    "message": "Fix the greeting",
+    "timestamp": "2026-11-28T10:00:00Z"
+  },
+  "repository": {
+    "id": 1296269,
+    "node_id": "MDEwOlJlcG9zaXRvcnkxMjk2MjY5",
+    "name": "hello-world",
+    "full_name": "octo-org/hello-world",
+    "private": false,
+    "owner": {
+      "login": "octo-org",
+      "id": 6811672,
+      "type": "Organization",
+      "site_admin": false
+    },
+    "html_url": "https://github.com/octo-org/hello-world",
+    "default_branch": "main"
+  },
+  "pusher": {
+    "name": "octocat"
+  },
+  "sender": {
+    "login": "octocat",
+    "id": 583231,
+    "type": "User",
+    "site_admin": false
+  },
+  "installation": {
+    "id": 12345678,
+    "node_id": "MDIzOkludGVncmF0aW9uSW5zdGFsbGF0aW9uMTIzNDU2Nzg="
+  }
+}

@@ -1,0 +1,56 @@
+{
+  "action": "created",
+  "issue": {
+    "number": 42,
+    "title": "Fix the greeting",
+    "state": "open",
+    "user": {
+      "login": "octocat",
+      "id": 583231,
+      "type": "User",
+      "site_admin": false
+    },
+    "pull_request": {
+      "url": "https://api.github.com/repos/octo-org/hello-world/pulls/42",
+      "html_url": "https://github.com/octo-org/hello-world/pull/42"
+    }
+  },
+  "comment": {
+    "id": 1146825,
+    "body": "/proof recheck",
+    "html_url": "https://github.com/octo-org/hello-world/pull/42#issuecomment-1146825",
+    "user": {
+      "login": "octocat",
+      "id": 583231,
+      "type": "User",
+      "site_admin": false
+    },
+    "author_association": "CONTRIBUTOR",
+    "created_at": "2026-11-28T10:00:00Z"
+  },
+  "repository": {
+    "id": 1296269,
+    "node_id": "MDEwOlJlcG9zaXRvcnkxMjk2MjY5",
+    "name": "hello-world",
+    "full_name": "octo-org/hello-world",
+    "private": false,
+    "owner": {
+      "login": "octo-org",
+      "id": 6811672,
+      "type": "Organization",
+      "site_admin": false
+    },
+    "html_url": "https://github.com/octo-org/hello-world",
+    "default_branch": "main"
+  },
+  "sender": {
+    "login": "octocat",
+    "id": 583231,
+    "type": "User",
+    "site_admin": false
+  },
+  "installation": {
+    "id": 12345678,
+    "node_id": "MDIzOkludGVncmF0aW9uSW5zdGFsbGF0aW9uMTIzNDU2Nzg="
+  }
+}

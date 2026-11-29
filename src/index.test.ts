@@ -11,3 +11,10 @@ test('exposes the github namespace', async () => {
   assert.equal(typeof forge.github.verifySignature, 'function');
   assert.equal(forge.github.SIGNATURE_HEADER, 'x-hub-signature-256');
 });
+
+test('exposes webhook event parsing and dedup in the github namespace', async () => {
+  const forge = await import('./index.ts');
+  assert.equal(typeof forge.github.parseWebhookEvent, 'function');
+  assert.equal(typeof forge.github.DeliveryDedupStore, 'function');
+  assert.equal(forge.github.EVENT_HEADER, 'x-github-event');
+});
