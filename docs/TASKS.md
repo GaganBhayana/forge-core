@@ -54,7 +54,7 @@ Status values: `todo`, `review (PR #n)`, `done (PR #n)`, `blocked: <reason>`. Si
 - Acceptance: tests with GitHub's documented example payload and signature, plus tampered body, wrong secret and malformed header cases.
 
 ### FC-008 Webhook event parsing and delivery dedup
-- Status: todo
+- Status: review
 - Size: M
 - Depends on: FC-004, FC-007
 - Goal: parse `x-github-event`, `x-github-delivery` and the JSON body into typed events for `pull_request`, `issue_comment`, `check_suite`, `push`, `installation`; unknown events become a generic type. An in-memory LRU dedup store drops repeated delivery IDs.
