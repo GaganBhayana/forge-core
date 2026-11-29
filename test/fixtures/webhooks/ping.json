@@ -1,0 +1,18 @@
+{
+  "zen": "Keep it logically awesome.",
+  "hook_id": 30,
+  "hook": {
+    "type": "App",
+    "id": 30,
+    "active": true,
+    "events": [
+      "pull_request"
+    ]
+  },
+  "sender": {
+    "login": "octocat",
+    "id": 583231,
+    "type": "User",
+    "site_admin": false
+  }
+}
