@@ -112,9 +112,20 @@ const pushPayload = object({
   installation: installationRef,
 });
 
+/**
+ * The account an App is installed on: a user or organization (with `login` and
+ * `type`) or an enterprise (with `slug` and no `login`).
+ */
+const installationAccount = object({
+  id: int(),
+  login: optional(string()),
+  slug: optional(string()),
+  type: optional(string()),
+});
+
 const installationPayload = object({
   action: string(),
-  installation: object({ id: int(), account, repository_selection: string() }),
+  installation: object({ id: int(), account: installationAccount, repository_selection: string() }),
   repositories: optional(array(object({ id: int(), full_name: string(), private: boolean() }))),
   sender: account,
 });
@@ -284,7 +295,10 @@ function parseBody(rawBody: string | Uint8Array, maxBytes: number): Result<Recor
     return failure('invalid_json', 'Webhook body is not valid JSON.');
   }
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return failure('invalid_payload', 'Webhook body must be a JSON object.');
+    // Reuse the schema's root issue so every `invalid_payload` carries `details.issues`.
+    const root = parse(object({}), value);
+    const issues = root.ok ? [] : root.error;
+    return failure('invalid_payload', 'Webhook body must be a JSON object.', { issues });
   }
   return ok(value as Record<string, unknown>);
 }

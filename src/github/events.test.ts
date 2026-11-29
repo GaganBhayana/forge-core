@@ -8,6 +8,7 @@ import {
   EVENT_HEADER,
   KNOWN_EVENTS,
   isKnownEvent,
+  type KnownEventName,
   parseWebhookEvent,
   type WebhookEvent,
   type WebhookHeaders,
@@ -56,6 +57,16 @@ test('keeps unmodelled fields out of the typed payload but in raw', () => {
   assert.equal(Object.hasOwn(event.payload.pull_request, 'labels'), false);
   const raw = event.raw['pull_request'] as { labels: unknown[] };
   assert.equal(raw.labels.length, 1);
+});
+
+test('parses a pull_request whose head fork was deleted (head.repo is null)', () => {
+  const body = JSON.parse(fixture('pull_request.opened.json')) as { pull_request: { head: Record<string, unknown> } };
+  body.pull_request.head['repo'] = null;
+  const result = parseWebhookEvent(headersFor('pull_request'), JSON.stringify(body));
+  assert.ok(result.ok, result.ok ? '' : result.error.message);
+  if (result.value.type !== 'pull_request') return assert.fail('expected pull_request');
+  assert.equal(result.value.payload.pull_request.head.repo, null);
+  assert.equal(result.value.payload.pull_request.head.sha, '6dcb09b5b57875f334f61aebed695e2e4193db5e');
 });
 
 test('parses an issue_comment event on a pull request', () => {
@@ -111,6 +122,17 @@ test('parses an installation event', () => {
   assert.equal(event.payload.installation.id, 12345678);
   assert.equal(event.payload.installation.account.login, 'octo-org');
   assert.deepEqual(event.payload.repositories?.map((r) => r.full_name), ['octo-org/hello-world']);
+});
+
+test('parses an installation on an enterprise account, which has a slug and no login', () => {
+  const body = JSON.parse(fixture('installation.created.json')) as { installation: Record<string, unknown> };
+  body.installation['account'] = { id: 42, slug: 'octo-enterprise', name: 'Octo Enterprise' };
+  const result = parseWebhookEvent(headersFor('installation'), JSON.stringify(body));
+  assert.ok(result.ok, result.ok ? '' : result.error.message);
+  if (result.value.type !== 'installation') return assert.fail('expected installation');
+  assert.equal(result.value.payload.installation.account.slug, 'octo-enterprise');
+  assert.equal(result.value.payload.installation.account.login, undefined);
+  assert.equal(result.value.payload.installation.account.type, undefined);
 });
 
 test('turns other events into the unknown type', () => {
@@ -175,9 +197,13 @@ test('reports bytes that are not valid UTF-8 as invalid_json', () => {
   assert.equal(reasonOf(parseWebhookEvent(headersFor('ping'), bytes)), 'invalid_json');
 });
 
-test('rejects JSON that is not an object', () => {
+test('rejects JSON that is not an object, with a root issue', () => {
   for (const body of ['[]', '"text"', '42', 'null']) {
-    assert.equal(reasonOf(parseWebhookEvent(headersFor('ping'), body)), 'invalid_payload', body);
+    const result = parseWebhookEvent(headersFor('ping'), body);
+    assert.equal(reasonOf(result), 'invalid_payload', body);
+    if (result.ok) continue;
+    const issues = result.error.details['issues'] as { code: string; path: string }[];
+    assert.deepEqual(issues.map((i) => [i.code, i.path]), [['invalid_type', '']], body);
   }
 });
 
@@ -221,4 +247,13 @@ test('isKnownEvent matches KNOWN_EVENTS only', () => {
   assert.deepEqual([...KNOWN_EVENTS].sort(), ['check_suite', 'installation', 'issue_comment', 'pull_request', 'push']);
   for (const name of KNOWN_EVENTS) assert.equal(isKnownEvent(name), true);
   for (const name of ['ping', 'toString', '__proto__', 'constructor']) assert.equal(isKnownEvent(name), false, name);
+});
+
+/** True only when A and B are the same type. */
+type Equal<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
+
+test('the WebhookEvent union covers exactly the events with schemas', () => {
+  // Fails type-checking if PAYLOAD_SCHEMAS and the WebhookEvent union drift apart.
+  const unionMatchesSchemas: Equal<Exclude<WebhookEvent['type'], 'unknown'>, KnownEventName> = true;
+  assert.equal(unionMatchesSchemas, true);
 });
