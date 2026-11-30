@@ -61,7 +61,7 @@ Status values: `todo`, `review (PR #n)`, `done (PR #n)`, `blocked: <reason>`. Si
 - Acceptance: fixtures for each event in `test/fixtures/webhooks/`; tests for narrowing, dedup and invalid JSON.
 
 ### FC-009 HTTP client interface and GitHub REST basics
-- Status: review
+- Status: review (PR #9)
 - Size: M
 - Depends on: FC-003
 - Goal: `src/http/` with an `HttpClient` interface over `fetch` and a fake for tests. `src/github/rest.ts` with typed calls: get PR, list PR files (paginated), create issue comment, update comment, create review with inline comments, add labels. Handles `Link` pagination and maps 401/403/404/429 to typed errors, using `retry-after` and `x-ratelimit-reset`.
