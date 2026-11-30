@@ -123,10 +123,12 @@ const SECONDARY_LIMIT_WAIT_MS = 60_000;
 /**
  * Creates a GitHub REST client over an {@link HttpClient}.
  *
- * Failures map to `ForgeError` codes: 401 and 403 to `UNAUTHORIZED`, 404 to
+ * Failures map to `ForgeError` codes: 401 and 403 to `UNAUTHORIZED`, 404 and
+ * 3xx (redirects are not followed; GitHub sends 301 for a renamed repository) to
  * `NOT_FOUND`, 429 and rate-limited 403s to `RATE_LIMITED` (with `retryAfterMs`
  * from `retry-after` or `x-ratelimit-reset`), other 4xx to `INVALID_INPUT`, and
- * 5xx, transport and malformed responses to `UPSTREAM`. Reads and updates retry
+ * 5xx, transport and malformed responses to `UPSTREAM`. A token source that
+ * rejects gives its `ForgeError`, or `UPSTREAM` for any other exception. Reads and updates retry
  * every retryable error; `POST`s retry only `RATE_LIMITED`, which GitHub rejects
  * before acting, so a comment is never posted twice. Pagination links that point
  * at another origin are refused so the token cannot leak.
@@ -155,9 +157,11 @@ export function createGitHubRest(options: GitHubRestOptions): GitHubRest {
     const where = describeTarget({ method, url });
     return retry(
       async () => {
+        const token = await readToken(tokenSource, where);
+        if (!token.ok) return token;
         const headers: Record<string, string> = {
           accept: 'application/vnd.github+json',
-          authorization: `Bearer ${await tokenSource()}`,
+          authorization: `Bearer ${token.value}`,
           'user-agent': options.userAgent ?? 'forge-core',
           'x-github-api-version': API_VERSION,
         };
@@ -196,8 +200,10 @@ export function createGitHubRest(options: GitHubRestOptions): GitHubRest {
       const decoded = decode(response.value, array(item), describeTarget({ method: 'GET', url }));
       if (!decoded.ok) return decoded;
       items.push(...decoded.value);
-      const next = parseLinkHeader(response.value.headers['link'] ?? '')['next'];
-      if (next !== undefined && !sameOrigin(next, base)) {
+      const link = parseLinkHeader(response.value.headers['link'] ?? '')['next'];
+      // RFC 8288 allows a relative target; resolve it against the page it came from.
+      const next: string | undefined = link === undefined ? undefined : resolveUrl(link, url);
+      if (link !== undefined && (next === undefined || new URL(next).origin !== base.origin)) {
         return err(new ForgeError('UPSTREAM', 'refusing to follow a pagination link to another origin'));
       }
       url = next;
@@ -287,11 +293,30 @@ function decode<T>(response: HttpResponse, schema: Schema<T>, where: string): Re
     : err(new ForgeError('UPSTREAM', `${where}: unexpected response shape`, { details: { issues: parsed.error } }));
 }
 
-function sameOrigin(url: string, base: URL): boolean {
+function resolveUrl(target: string, from: string): string | undefined {
   try {
-    return new URL(url).origin === base.origin;
+    return new URL(target, from).href;
   } catch {
-    return false;
+    return undefined;
+  }
+}
+
+/**
+ * Calls the token source. A rejection is an expected failure (for example the
+ * installation-token endpoint is down), so it becomes a `Result`: a `ForgeError`
+ * keeps its code, anything else is `UPSTREAM`. The cause is kept for logs but the
+ * message never repeats it, in case it echoes a credential.
+ */
+async function readToken(source: TokenSource, where: string): Promise<Result<string, ForgeError>> {
+  try {
+    const token = await source();
+    if (typeof token !== 'string' || token === '') {
+      return err(new ForgeError('UNAUTHORIZED', `${where}: the token source returned no token`));
+    }
+    return ok(token);
+  } catch (cause) {
+    if (cause instanceof ForgeError) return err(cause);
+    return err(new ForgeError('UPSTREAM', `${where}: could not get a token`, { cause }));
   }
 }
 
@@ -329,6 +354,14 @@ export function errorFromResponse(response: HttpResponse, where: string, nowMs: 
     ...(githubMessage === undefined ? {} : { githubMessage }),
   };
   const message = `${where} returned ${status}`;
+  if (status >= 300 && status < 400) {
+    // Redirects are not followed (see createFetchClient). GitHub answers 301 for a
+    // renamed or transferred repository; retrying the same URL cannot help.
+    const location = withoutQuery(headers['location']);
+    return new ForgeError('NOT_FOUND', `${message} (moved; redirects are not followed)`, {
+      details: { ...details, ...(location === undefined ? {} : { location }) },
+    });
+  }
   const rateLimited =
     status === 429 ||
     (status === 403 &&
@@ -356,6 +389,17 @@ function rateLimitWait(headers: Readonly<Record<string, string>>, nowMs: number)
   }
   // GitHub's guidance for a secondary limit without headers: wait at least a minute.
   return SECONDARY_LIMIT_WAIT_MS;
+}
+
+/** Origin and path of an absolute URL, capped, for logs; `undefined` when it is missing or relative. */
+function withoutQuery(url: string | undefined): string | undefined {
+  if (url === undefined) return undefined;
+  try {
+    const parsed = new URL(url);
+    return `${parsed.origin}${parsed.pathname}`.slice(0, MAX_GITHUB_MESSAGE);
+  } catch {
+    return undefined;
+  }
 }
 
 function readGithubMessage(body: string): string | undefined {

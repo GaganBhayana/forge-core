@@ -89,6 +89,25 @@ describe('createGitHubRest requests', () => {
     assert.equal(http.requests.length, 1);
   });
 
+  it('resolves a relative pagination link against the page it came from', async () => {
+    const { http, gh } = setup([
+      jsonResponse(200, [file('a.ts')], { link: '</repositories/1/pulls/7/files?page=2>; rel="next"' }),
+      jsonResponse(200, [file('b.ts')]),
+    ]);
+    const result = await gh.listPullRequestFiles(REF, 7);
+    assert.ok(result.ok);
+    assert.deepEqual(result.value.map((f) => f.filename), ['a.ts', 'b.ts']);
+    assert.equal(http.requests[1]?.url, `${API}/repositories/1/pulls/7/files?page=2`);
+  });
+
+  it('refuses a protocol-relative pagination link to another host', async () => {
+    const { http, gh } = setup([jsonResponse(200, [file('a.ts')], { link: '<//evil.example/steal>; rel="next"' })]);
+    const result = await gh.listPullRequestFiles(REF, 7);
+    assert.ok(!result.ok);
+    assert.match(result.error.message, /another origin/);
+    assert.equal(http.requests.length, 1);
+  });
+
   it('stops after maxPages', async () => {
     const next = { link: `<${API}/x?page=2>; rel="next"` };
     const { http, gh } = setup([jsonResponse(200, [file('a.ts')], next), jsonResponse(200, [file('b.ts')], next)], { maxPages: 2 });
@@ -191,6 +210,52 @@ describe('createGitHubRest failures and retries', () => {
     }
   });
 
+  it('returns a token source failure as a Result instead of throwing', async () => {
+    const plain = setup([], { token: async () => { throw new Error('token endpoint down'); }, maxAttempts: 1 });
+    const r1 = await plain.gh.getPullRequest(REF, 7);
+    assert.ok(!r1.ok);
+    assert.equal(r1.error.code, 'UPSTREAM');
+    assert.match(r1.error.message, /could not get a token$/);
+    assert.equal(plain.http.requests.length, 0);
+
+    const typed = setup([], { token: async () => { throw new ForgeError('UNAUTHORIZED', 'bad app key'); } });
+    const r2 = await typed.gh.createIssueComment(REF, 7, 'hi');
+    assert.ok(!r2.ok);
+    assert.equal(r2.error.code, 'UNAUTHORIZED');
+    assert.equal(r2.error.message, 'bad app key');
+
+    const empty = setup([], { token: async () => '' });
+    const r3 = await empty.gh.getPullRequest(REF, 7);
+    assert.ok(!r3.ok);
+    assert.equal(r3.error.code, 'UNAUTHORIZED');
+    assert.equal(empty.http.requests.length, 0);
+  });
+
+  it('retries a GET after a token source hiccup', async () => {
+    let calls = 0;
+    const { http, gh } = setup([jsonResponse(200, pull)], {
+      token: async () => {
+        if (++calls === 1) throw new Error('ECONNRESET');
+        return 'ghs_ok';
+      },
+    });
+    const result = await gh.getPullRequest(REF, 7);
+    assert.ok(result.ok);
+    assert.equal(http.requests.length, 1);
+    assert.equal(http.requests[0]?.headers?.['authorization'], 'Bearer ghs_ok');
+  });
+
+  it('does not retry a redirect, such as the 301 for a renamed repository', async () => {
+    const moved = jsonResponse(301, { message: 'Moved Permanently' }, { location: 'https://api.github.com/repositories/1/pulls/7?token=secret' });
+    const { http, gh } = setup([moved]);
+    const result = await gh.getPullRequest(REF, 7);
+    assert.ok(!result.ok);
+    assert.equal(result.error.code, 'NOT_FOUND');
+    assert.match(result.error.message, /returned 301 \(moved/);
+    assert.equal(result.error.details['location'], 'https://api.github.com/repositories/1/pulls/7');
+    assert.equal(http.requests.length, 1);
+  });
+
   it('retries a rate-limited GET after retry-after, then succeeds', async () => {
     const { http, clock, gh } = setup([jsonResponse(429, { message: 'slow down' }, { 'retry-after': '2' }), jsonResponse(200, pull)]);
     const result = await gh.getPullRequest(REF, 7);
@@ -291,7 +356,14 @@ describe('errorFromResponse', () => {
 
   it('maps 5xx and unexpected statuses to UPSTREAM', () => {
     assert.equal(errorFromResponse(jsonResponse(500, {}), where, 0).code, 'UPSTREAM');
-    assert.equal(errorFromResponse(jsonResponse(302, {}), where, 0).code, 'UPSTREAM');
+    assert.equal(errorFromResponse(jsonResponse(101, {}), where, 0).code, 'UPSTREAM');
+  });
+
+  it('maps redirects to NOT_FOUND and drops a relative or missing location', () => {
+    const relative = errorFromResponse(jsonResponse(302, {}, { location: '/elsewhere' }), where, 0);
+    assert.equal(relative.code, 'NOT_FOUND');
+    assert.deepEqual(relative.details, { status: 302 });
+    assert.equal(errorFromResponse(jsonResponse(307, {}), where, 0).retryable, false);
   });
 });
 
