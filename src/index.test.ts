@@ -18,3 +18,10 @@ test('exposes webhook event parsing and dedup in the github namespace', async ()
   assert.equal(typeof forge.github.DeliveryDedupStore, 'function');
   assert.equal(forge.github.EVENT_HEADER, 'x-github-event');
 });
+
+test('exposes the REST client and the http namespace', async () => {
+  const forge = await import('./index.ts');
+  assert.equal(typeof forge.github.createGitHubRest, 'function');
+  assert.equal(typeof forge.http.createFetchClient, 'function');
+  assert.equal(typeof forge.http.FakeHttpClient, 'function');
+});

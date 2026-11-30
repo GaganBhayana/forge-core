@@ -1,0 +1,385 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { createGitHubRest, errorFromResponse, parseLinkHeader, type GitHubRestOptions } from './rest.ts';
+import { FakeHttpClient, jsonResponse, type FakeReply } from '../http/fake.ts';
+import { FakeClock } from '../util/clock.ts';
+import { ForgeError } from '../util/errors.ts';
+
+const REF = { owner: 'octo', repo: 'hello-world' };
+const API = 'https://api.github.com';
+
+function setup(replies: FakeReply[], options: Partial<GitHubRestOptions> = {}) {
+  const http = new FakeHttpClient(replies);
+  const clock = new FakeClock({ start: 1_700_000_000_000, autoAdvance: true });
+  const gh = createGitHubRest({ http, token: 'ghs_test', clock, random: () => 0, ...options });
+  return { http, clock, gh };
+}
+
+const user = { login: 'octocat', type: 'User', id: 1 };
+const pull = {
+  id: 10,
+  number: 7,
+  title: 'Fix the thing',
+  body: null,
+  state: 'open',
+  draft: false,
+  html_url: 'https://github.com/octo/hello-world/pull/7',
+  user,
+  head: { ref: 'fix', sha: 'aaa', repo: { full_name: 'fork/hello-world' }, label: 'fork:fix' },
+  base: { ref: 'main', sha: 'bbb', repo: { full_name: 'octo/hello-world' } },
+  changed_files: 2,
+  mergeable: true,
+};
+const file = (name: string) => ({ filename: name, status: 'modified', additions: 1, deletions: 0, changes: 1, patch: '@@ -1 +1 @@', sha: 'x' });
+const comment = { id: 99, body: 'hi', html_url: 'https://github.com/octo/hello-world/pull/7#issuecomment-99', user };
+
+describe('createGitHubRest requests', () => {
+  it('gets a pull request with the standard headers and strips extra fields', async () => {
+    const { http, gh } = setup([jsonResponse(200, pull)]);
+    const result = await gh.getPullRequest(REF, 7);
+    assert.ok(result.ok);
+    assert.equal(result.value.title, 'Fix the thing');
+    assert.equal(result.value.head.repo?.full_name, 'fork/hello-world');
+    assert.equal('mergeable' in result.value, false);
+    const request = http.requests[0];
+    assert.equal(request?.method, 'GET');
+    assert.equal(request?.url, `${API}/repos/octo/hello-world/pulls/7`);
+    assert.deepEqual(request?.headers, {
+      accept: 'application/vnd.github+json',
+      authorization: 'Bearer ghs_test',
+      'user-agent': 'forge-core',
+      'x-github-api-version': '2022-11-28',
+    });
+    assert.equal(request?.body, undefined);
+  });
+
+  it('asks a token source for a token on every request', async () => {
+    let calls = 0;
+    const { http, gh } = setup([jsonResponse(200, pull), jsonResponse(200, pull)], {
+      token: async () => `ghs_${++calls}`,
+      baseUrl: 'https://ghe.example/api/v3/',
+      userAgent: 'proof-app',
+    });
+    await gh.getPullRequest(REF, 7);
+    await gh.getPullRequest(REF, 7);
+    assert.deepEqual(http.requests.map((r) => r.headers?.['authorization']), ['Bearer ghs_1', 'Bearer ghs_2']);
+    assert.equal(http.requests[0]?.url, 'https://ghe.example/api/v3/repos/octo/hello-world/pulls/7');
+    assert.equal(http.requests[0]?.headers?.['user-agent'], 'proof-app');
+  });
+
+  it('lists PR files across three pages using the Link header', async () => {
+    const page = (n: number) => `${API}/repositories/1/pulls/7/files?per_page=100&page=${n}`;
+    const { http, gh } = setup([
+      jsonResponse(200, [file('a.ts'), file('b.ts')], { link: `<${page(2)}>; rel="next", <${page(3)}>; rel="last"` }),
+      jsonResponse(200, [file('c.ts')], { link: `<${page(1)}>; rel="prev", <${page(3)}>; rel="next"` }),
+      jsonResponse(200, [file('d.ts')], { link: `<${page(2)}>; rel="prev", <${page(1)}>; rel="first"` }),
+    ]);
+    const result = await gh.listPullRequestFiles(REF, 7);
+    assert.ok(result.ok);
+    assert.deepEqual(result.value.map((f) => f.filename), ['a.ts', 'b.ts', 'c.ts', 'd.ts']);
+    assert.deepEqual(http.requests.map((r) => r.url), [`${API}/repos/octo/hello-world/pulls/7/files?per_page=100`, page(2), page(3)]);
+  });
+
+  it('refuses a pagination link to another origin, so the token stays put', async () => {
+    const { http, gh } = setup([jsonResponse(200, [file('a.ts')], { link: '<https://evil.example/steal?page=2>; rel="next"' })]);
+    const result = await gh.listPullRequestFiles(REF, 7);
+    assert.ok(!result.ok);
+    assert.equal(result.error.code, 'UPSTREAM');
+    assert.match(result.error.message, /another origin/);
+    assert.equal(http.requests.length, 1);
+  });
+
+  it('resolves a relative pagination link against the page it came from', async () => {
+    const { http, gh } = setup([
+      jsonResponse(200, [file('a.ts')], { link: '</repositories/1/pulls/7/files?page=2>; rel="next"' }),
+      jsonResponse(200, [file('b.ts')]),
+    ]);
+    const result = await gh.listPullRequestFiles(REF, 7);
+    assert.ok(result.ok);
+    assert.deepEqual(result.value.map((f) => f.filename), ['a.ts', 'b.ts']);
+    assert.equal(http.requests[1]?.url, `${API}/repositories/1/pulls/7/files?page=2`);
+  });
+
+  it('refuses a protocol-relative pagination link to another host', async () => {
+    const { http, gh } = setup([jsonResponse(200, [file('a.ts')], { link: '<//evil.example/steal>; rel="next"' })]);
+    const result = await gh.listPullRequestFiles(REF, 7);
+    assert.ok(!result.ok);
+    assert.match(result.error.message, /another origin/);
+    assert.equal(http.requests.length, 1);
+  });
+
+  it('stops after maxPages', async () => {
+    const next = { link: `<${API}/x?page=2>; rel="next"` };
+    const { http, gh } = setup([jsonResponse(200, [file('a.ts')], next), jsonResponse(200, [file('b.ts')], next)], { maxPages: 2 });
+    const result = await gh.listPullRequestFiles(REF, 7);
+    assert.ok(!result.ok);
+    assert.match(result.error.message, /more than 2 pages/);
+    assert.equal(http.requests.length, 2);
+  });
+
+  it('creates and updates issue comments', async () => {
+    const { http, gh } = setup([jsonResponse(201, comment), jsonResponse(200, { ...comment, body: 'edited', user: null })]);
+    const created = await gh.createIssueComment(REF, 7, 'hi');
+    assert.ok(created.ok);
+    assert.equal(created.value.id, 99);
+    const updated = await gh.updateIssueComment(REF, 99, 'edited');
+    assert.ok(updated.ok);
+    assert.equal(updated.value.user, null);
+    assert.deepEqual(
+      http.requests.map((r) => [r.method, r.url, r.body, r.headers?.['content-type']]),
+      [
+        ['POST', `${API}/repos/octo/hello-world/issues/7/comments`, '{"body":"hi"}', 'application/json'],
+        ['PATCH', `${API}/repos/octo/hello-world/issues/comments/99`, '{"body":"edited"}', 'application/json'],
+      ],
+    );
+  });
+
+  it('creates a review with inline and multi-line comments', async () => {
+    const { http, gh } = setup([jsonResponse(200, { id: 5, state: 'COMMENTED', html_url: 'https://github.com/r/5' })]);
+    const result = await gh.createReview(REF, 7, {
+      body: 'Looks close',
+      event: 'COMMENT',
+      commitId: 'aaa',
+      comments: [
+        { path: 'src/a.ts', line: 3, body: 'one' },
+        { path: 'src/b.ts', line: 9, startLine: 4, side: 'LEFT', body: 'range' },
+      ],
+    });
+    assert.ok(result.ok);
+    assert.equal(result.value.state, 'COMMENTED');
+    assert.equal(http.requests[0]?.url, `${API}/repos/octo/hello-world/pulls/7/reviews`);
+    assert.deepEqual(JSON.parse(http.requests[0]?.body ?? ''), {
+      body: 'Looks close',
+      event: 'COMMENT',
+      commit_id: 'aaa',
+      comments: [
+        { path: 'src/a.ts', line: 3, side: 'RIGHT', body: 'one' },
+        { path: 'src/b.ts', line: 9, side: 'LEFT', body: 'range', start_line: 4, start_side: 'LEFT' },
+      ],
+    });
+  });
+
+  it('rejects review comments with a bad line range before sending', async () => {
+    const { http, gh } = setup([]);
+    for (const bad of [{ line: 0 }, { line: 2, startLine: 2 }, { line: 1.5 }]) {
+      const result = await gh.createReview(REF, 7, { comments: [{ path: 'a.ts', body: 'x', ...bad }] });
+      assert.ok(!result.ok);
+      assert.equal(result.error.code, 'INVALID_INPUT');
+    }
+    assert.equal(http.requests.length, 0);
+  });
+
+  it('adds labels and returns every label name', async () => {
+    const { http, gh } = setup([jsonResponse(200, [{ name: 'autopilot', id: 1 }, { name: 'm1', id: 2 }])]);
+    const result = await gh.addLabels(REF, 7, ['m1']);
+    assert.deepEqual(result, { ok: true, value: ['autopilot', 'm1'] });
+    assert.equal(http.requests[0]?.body, '{"labels":["m1"]}');
+    const empty = await gh.addLabels(REF, 7, [' ']);
+    assert.ok(!empty.ok);
+    assert.equal(http.requests.length, 1);
+  });
+
+  it('rejects unsafe owner, repo and id values without a request', async () => {
+    const { http, gh } = setup([]);
+    const cases: [typeof REF, number][] = [
+      [{ owner: 'octo/evil', repo: 'r' }, 1],
+      [{ owner: 'octo', repo: '..' }, 1],
+      [{ owner: '', repo: 'r' }, 1],
+      [{ owner: 'octo', repo: 'r?x=1' }, 1],
+      [REF, 0],
+      [REF, Number.NaN],
+    ];
+    for (const [ref, id] of cases) {
+      const result = await gh.getPullRequest(ref, id);
+      assert.ok(!result.ok);
+      assert.equal(result.error.code, 'INVALID_INPUT');
+    }
+    assert.equal(http.requests.length, 0);
+  });
+});
+
+describe('createGitHubRest failures and retries', () => {
+  it('maps status codes to error codes', async () => {
+    const cases: [number, string][] = [[401, 'UNAUTHORIZED'], [403, 'UNAUTHORIZED'], [404, 'NOT_FOUND'], [422, 'INVALID_INPUT']];
+    for (const [status, code] of cases) {
+      const { gh } = setup([jsonResponse(status, { message: 'nope' }, { 'x-github-request-id': 'R1' })]);
+      const result = await gh.getPullRequest(REF, 7);
+      assert.ok(!result.ok);
+      assert.equal(result.error.code, code, `status ${status}`);
+      assert.deepEqual(result.error.details, { status, requestId: 'R1', githubMessage: 'nope' });
+    }
+  });
+
+  it('returns a token source failure as a Result instead of throwing', async () => {
+    const plain = setup([], { token: async () => { throw new Error('token endpoint down'); }, maxAttempts: 1 });
+    const r1 = await plain.gh.getPullRequest(REF, 7);
+    assert.ok(!r1.ok);
+    assert.equal(r1.error.code, 'UPSTREAM');
+    assert.match(r1.error.message, /could not get a token$/);
+    assert.equal(plain.http.requests.length, 0);
+
+    const typed = setup([], { token: async () => { throw new ForgeError('UNAUTHORIZED', 'bad app key'); } });
+    const r2 = await typed.gh.createIssueComment(REF, 7, 'hi');
+    assert.ok(!r2.ok);
+    assert.equal(r2.error.code, 'UNAUTHORIZED');
+    assert.equal(r2.error.message, 'bad app key');
+
+    const empty = setup([], { token: async () => '' });
+    const r3 = await empty.gh.getPullRequest(REF, 7);
+    assert.ok(!r3.ok);
+    assert.equal(r3.error.code, 'UNAUTHORIZED');
+    assert.equal(empty.http.requests.length, 0);
+  });
+
+  it('retries a GET after a token source hiccup', async () => {
+    let calls = 0;
+    const { http, gh } = setup([jsonResponse(200, pull)], {
+      token: async () => {
+        if (++calls === 1) throw new Error('ECONNRESET');
+        return 'ghs_ok';
+      },
+    });
+    const result = await gh.getPullRequest(REF, 7);
+    assert.ok(result.ok);
+    assert.equal(http.requests.length, 1);
+    assert.equal(http.requests[0]?.headers?.['authorization'], 'Bearer ghs_ok');
+  });
+
+  it('does not retry a redirect, such as the 301 for a renamed repository', async () => {
+    const moved = jsonResponse(301, { message: 'Moved Permanently' }, { location: 'https://api.github.com/repositories/1/pulls/7?token=secret' });
+    const { http, gh } = setup([moved]);
+    const result = await gh.getPullRequest(REF, 7);
+    assert.ok(!result.ok);
+    assert.equal(result.error.code, 'NOT_FOUND');
+    assert.match(result.error.message, /returned 301 \(moved/);
+    assert.equal(result.error.details['location'], 'https://api.github.com/repositories/1/pulls/7');
+    assert.equal(http.requests.length, 1);
+  });
+
+  it('retries a rate-limited GET after retry-after, then succeeds', async () => {
+    const { http, clock, gh } = setup([jsonResponse(429, { message: 'slow down' }, { 'retry-after': '2' }), jsonResponse(200, pull)]);
+    const result = await gh.getPullRequest(REF, 7);
+    assert.ok(result.ok);
+    assert.equal(http.requests.length, 2);
+    assert.deepEqual(clock.sleeps, [2000]);
+  });
+
+  it('waits until x-ratelimit-reset on a primary rate limit 403', async () => {
+    const resetSeconds = Math.floor(1_700_000_000_000 / 1000) + 30;
+    const { http, clock, gh } = setup([
+      jsonResponse(403, { message: 'API rate limit exceeded' }, { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(resetSeconds) }),
+      jsonResponse(200, pull),
+    ]);
+    const result = await gh.getPullRequest(REF, 7);
+    assert.ok(result.ok);
+    assert.equal(http.requests.length, 2);
+    assert.deepEqual(clock.sleeps, [30_000]);
+  });
+
+  it('gives up without waiting when the reset is past maxRetryAfterMs', async () => {
+    const reset = String(Math.floor(1_700_000_000_000 / 1000) + 3600);
+    const { http, clock, gh } = setup([jsonResponse(403, {}, { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': reset })]);
+    const result = await gh.getPullRequest(REF, 7);
+    assert.ok(!result.ok);
+    assert.equal(result.error.code, 'RATE_LIMITED');
+    assert.equal(result.error.retryAfterMs, 3_600_000);
+    assert.equal(http.requests.length, 1);
+    assert.deepEqual(clock.sleeps, []);
+  });
+
+  it('retries a GET on 5xx and transport errors but never re-POSTs after a 5xx', async () => {
+    const get = setup([jsonResponse(502, {}), new ForgeError('TIMEOUT', 'slow'), jsonResponse(200, pull)]);
+    assert.ok((await get.gh.getPullRequest(REF, 7)).ok);
+    assert.equal(get.http.requests.length, 3);
+
+    const post = setup([jsonResponse(500, { message: 'oops' })]);
+    const result = await post.gh.createIssueComment(REF, 7, 'hi');
+    assert.ok(!result.ok);
+    assert.equal(result.error.code, 'UPSTREAM');
+    assert.equal(post.http.requests.length, 1);
+  });
+
+  it('retries a rate-limited POST, which GitHub rejected before acting', async () => {
+    const { http, gh } = setup([jsonResponse(403, { message: 'You have exceeded a secondary rate limit' }), jsonResponse(201, comment)], { maxRetryAfterMs: 60_000 });
+    const result = await gh.createIssueComment(REF, 7, 'hi');
+    assert.ok(result.ok);
+    assert.equal(http.requests.length, 2);
+  });
+
+  it('stops after maxAttempts', async () => {
+    const { http, gh } = setup([jsonResponse(503, {}), jsonResponse(503, {})], { maxAttempts: 2 });
+    const result = await gh.getPullRequest(REF, 7);
+    assert.ok(!result.ok);
+    assert.equal(http.requests.length, 2);
+  });
+
+  it('reports non-JSON and wrongly shaped bodies as UPSTREAM', async () => {
+    const notJson = setup([{ status: 200, headers: {}, body: '<html>' }]);
+    const r1 = await notJson.gh.getPullRequest(REF, 7);
+    assert.ok(!r1.ok);
+    assert.match(r1.error.message, /not JSON/);
+
+    const wrong = setup([jsonResponse(200, { ...pull, number: 'seven' })]);
+    const r2 = await wrong.gh.getPullRequest(REF, 7);
+    assert.ok(!r2.ok);
+    assert.equal(r2.error.code, 'UPSTREAM');
+    assert.deepEqual((r2.error.details['issues'] as { path: unknown }[]).map((i) => i.path), ['number']);
+  });
+
+  it('throws for invalid options', () => {
+    assert.throws(() => createGitHubRest({ http: new FakeHttpClient([]), token: 't', maxPages: 0 }), RangeError);
+  });
+});
+
+describe('errorFromResponse', () => {
+  const where = 'GET https://api.github.com/x';
+  it('reads an HTTP-date retry-after and strips control characters from the message', () => {
+    const now = Date.parse('2026-11-30T10:00:00Z');
+    const error = errorFromResponse(
+      jsonResponse(429, { message: 'line1\n\u001b[31mred\u0007' + 'x'.repeat(500) }, { 'retry-after': 'Mon, 30 Nov 2026 10:00:05 GMT' }),
+      where,
+      now,
+    );
+    assert.equal(error.code, 'RATE_LIMITED');
+    assert.equal(error.retryAfterMs, 5000);
+    const message = String(error.details['githubMessage']);
+    assert.equal(message.length, 200);
+    assert.ok(message.startsWith('line1 [31mred x'));
+    assert.equal(error.message, `${where} returned 429`);
+  });
+
+  it('defaults a secondary rate limit to a one-minute wait and handles a non-JSON body', () => {
+    const error = errorFromResponse({ status: 429, headers: {}, body: 'Too Many Requests' }, where, 0);
+    assert.equal(error.retryAfterMs, 60_000);
+    assert.deepEqual(error.details, { status: 429 });
+  });
+
+  it('maps 5xx and unexpected statuses to UPSTREAM', () => {
+    assert.equal(errorFromResponse(jsonResponse(500, {}), where, 0).code, 'UPSTREAM');
+    assert.equal(errorFromResponse(jsonResponse(101, {}), where, 0).code, 'UPSTREAM');
+  });
+
+  it('maps redirects to NOT_FOUND and drops a relative or missing location', () => {
+    const relative = errorFromResponse(jsonResponse(302, {}, { location: '/elsewhere' }), where, 0);
+    assert.equal(relative.code, 'NOT_FOUND');
+    assert.deepEqual(relative.details, { status: 302 });
+    assert.equal(errorFromResponse(jsonResponse(307, {}), where, 0).retryable, false);
+  });
+});
+
+describe('parseLinkHeader', () => {
+  const cases: [string, Record<string, string>][] = [
+    ['', {}],
+    ['<https://a/?page=2>; rel="next"', { next: 'https://a/?page=2' }],
+    ['<https://a/2>; rel="next", <https://a/9>; rel="last"', { next: 'https://a/2', last: 'https://a/9' }],
+    ['<https://a/2>;rel=next', { next: 'https://a/2' }],
+    ['<https://a/1>; rel="prev first"', { prev: 'https://a/1', first: 'https://a/1' }],
+    ['garbage, <https://a/2>; title="x"', {}],
+    ['<https://a/2>; rel="next", <https://a/3>; rel="next"', { next: 'https://a/2' }],
+    ['<https://a/p>; rel="__proto__"', JSON.parse('{"__proto__":"https://a/p"}') as Record<string, string>],
+    ['<https://a/search?q=a,b&page=2>; rel="next"', { next: 'https://a/search?q=a,b&page=2' }],
+  ];
+  for (const [header, expected] of cases) {
+    it(JSON.stringify(header), () => assert.deepEqual(parseLinkHeader(header), expected));
+  }
+});
