@@ -1,0 +1,370 @@
+import type { HttpClient, HttpMethod, HttpResponse } from '../http/client.ts';
+import { describeTarget } from '../http/client.ts';
+import {
+  array,
+  boolean,
+  nullable,
+  number,
+  object,
+  optional,
+  parse,
+  string,
+  type Infer,
+  type Schema,
+} from '../schema/schema.ts';
+import { systemClock, type Clock } from '../util/clock.ts';
+import { ForgeError } from '../util/errors.ts';
+import { err, ok, type Result } from '../util/result.ts';
+import { retry, type BackoffOptions } from '../util/retry.ts';
+
+const int = () => number({ int: true });
+const actor = nullable(object({ login: string(), type: string() }));
+
+const pullRequestSchema = object({
+  id: int(),
+  number: int(),
+  title: string(),
+  body: nullable(string()),
+  state: string(),
+  draft: optional(boolean()),
+  html_url: string(),
+  user: actor,
+  head: object({ ref: string(), sha: string(), repo: nullable(object({ full_name: string() })) }),
+  base: object({ ref: string(), sha: string() }),
+  changed_files: optional(int()),
+});
+const pullRequestFileSchema = object({
+  filename: string(),
+  status: string(),
+  additions: int(),
+  deletions: int(),
+  changes: int(),
+  patch: optional(string()),
+  previous_filename: optional(string()),
+});
+const issueCommentSchema = object({ id: int(), body: optional(string()), html_url: string(), user: actor });
+const reviewSchema = object({ id: int(), state: string(), html_url: string() });
+const labelSchema = object({ name: string() });
+
+/** A pull request, trimmed to the fields forge-core reads. */
+export type PullRequest = Infer<typeof pullRequestSchema>;
+/** One changed file in a pull request. `patch` is missing for binary or very large diffs. */
+export type PullRequestFile = Infer<typeof pullRequestFileSchema>;
+/** A comment on an issue or pull request conversation. `user` is null for deleted accounts. */
+export type IssueComment = Infer<typeof issueCommentSchema>;
+/** A submitted or pending pull request review. */
+export type PullRequestReview = Infer<typeof reviewSchema>;
+
+/** One inline comment in a review. `line` is a line number in the file, not a diff position. */
+export interface ReviewComment {
+  readonly path: string;
+  readonly line: number;
+  readonly side?: 'LEFT' | 'RIGHT';
+  /** First line of a multi-line comment; must be before `line`. */
+  readonly startLine?: number;
+  readonly body: string;
+}
+
+/** Input for {@link GitHubRest.createReview}. Leave `event` unset to create a pending review. */
+export interface CreateReviewInput {
+  readonly body?: string;
+  readonly event?: 'COMMENT' | 'APPROVE' | 'REQUEST_CHANGES';
+  /** Review this commit instead of the PR head. */
+  readonly commitId?: string;
+  readonly comments?: readonly ReviewComment[];
+}
+
+/** Identifies a repository. */
+export interface RepoRef {
+  readonly owner: string;
+  readonly repo: string;
+}
+
+/** Supplies a token per request, so a refreshed installation token is picked up. */
+export type TokenSource = () => Promise<string>;
+
+/** Options for {@link createGitHubRest}. */
+export interface GitHubRestOptions extends BackoffOptions {
+  readonly http: HttpClient;
+  /** A token string, or a function returning the current one. */
+  readonly token: string | TokenSource;
+  /** API root. Defaults to `https://api.github.com`; set it for GitHub Enterprise Server. */
+  readonly baseUrl?: string;
+  /** Defaults to `forge-core`. GitHub rejects requests without a user agent. */
+  readonly userAgent?: string;
+  /** Time source for rate-limit resets and retry waits. Defaults to the system clock. */
+  readonly clock?: Clock;
+  /** Attempts per request, including the first. Defaults to 3. */
+  readonly maxAttempts?: number;
+  /** Longest rate-limit wait honoured before giving up. Defaults to 60 000 ms. */
+  readonly maxRetryAfterMs?: number;
+  /** Most pages one list call follows. Defaults to 30 (GitHub stops PR files at 3,000). */
+  readonly maxPages?: number;
+}
+
+/** The GitHub REST calls the products need. Every call returns a `Result`. */
+export interface GitHubRest {
+  getPullRequest(ref: RepoRef, number: number): Promise<Result<PullRequest, ForgeError>>;
+  /** All changed files, following `Link` pagination 100 files at a time. */
+  listPullRequestFiles(ref: RepoRef, number: number): Promise<Result<PullRequestFile[], ForgeError>>;
+  createIssueComment(ref: RepoRef, issueNumber: number, body: string): Promise<Result<IssueComment, ForgeError>>;
+  updateIssueComment(ref: RepoRef, commentId: number, body: string): Promise<Result<IssueComment, ForgeError>>;
+  createReview(ref: RepoRef, number: number, input: CreateReviewInput): Promise<Result<PullRequestReview, ForgeError>>;
+  /** Adds labels to an issue or PR and returns every label it now has. */
+  addLabels(ref: RepoRef, issueNumber: number, labels: readonly string[]): Promise<Result<string[], ForgeError>>;
+}
+
+const DEFAULT_BASE_URL = 'https://api.github.com';
+const API_VERSION = '2022-11-28';
+const NAME = /^[A-Za-z0-9_.-]{1,100}$/;
+const MAX_GITHUB_MESSAGE = 200;
+const SECONDARY_LIMIT_WAIT_MS = 60_000;
+
+/**
+ * Creates a GitHub REST client over an {@link HttpClient}.
+ *
+ * Failures map to `ForgeError` codes: 401 and 403 to `UNAUTHORIZED`, 404 to
+ * `NOT_FOUND`, 429 and rate-limited 403s to `RATE_LIMITED` (with `retryAfterMs`
+ * from `retry-after` or `x-ratelimit-reset`), other 4xx to `INVALID_INPUT`, and
+ * 5xx, transport and malformed responses to `UPSTREAM`. Reads and updates retry
+ * every retryable error; `POST`s retry only `RATE_LIMITED`, which GitHub rejects
+ * before acting, so a comment is never posted twice. Pagination links that point
+ * at another origin are refused so the token cannot leak.
+ */
+export function createGitHubRest(options: GitHubRestOptions): GitHubRest {
+  const base = new URL(options.baseUrl ?? DEFAULT_BASE_URL);
+  const root = base.href.replace(/\/+$/, '');
+  const clock = options.clock ?? systemClock;
+  const maxPages = options.maxPages ?? 30;
+  if (!Number.isSafeInteger(maxPages) || maxPages < 1) {
+    throw new RangeError(`maxPages must be a positive integer, got ${maxPages}`);
+  }
+  const token = options.token;
+  const tokenSource: TokenSource = typeof token === 'string' ? () => Promise.resolve(token) : token;
+  const { baseDelayMs, maxDelayMs, random, maxAttempts, maxRetryAfterMs } = options;
+  const retryOptions = {
+    clock,
+    ...(baseDelayMs === undefined ? {} : { baseDelayMs }),
+    ...(maxDelayMs === undefined ? {} : { maxDelayMs }),
+    ...(random === undefined ? {} : { random }),
+    ...(maxAttempts === undefined ? {} : { maxAttempts }),
+    ...(maxRetryAfterMs === undefined ? {} : { maxRetryAfterMs }),
+  };
+
+  async function send(method: HttpMethod, url: string, body?: unknown): Promise<Result<HttpResponse, ForgeError>> {
+    const where = describeTarget({ method, url });
+    return retry(
+      async () => {
+        const headers: Record<string, string> = {
+          accept: 'application/vnd.github+json',
+          authorization: `Bearer ${await tokenSource()}`,
+          'user-agent': options.userAgent ?? 'forge-core',
+          'x-github-api-version': API_VERSION,
+        };
+        if (body !== undefined) headers['content-type'] = 'application/json';
+        const sent = await options.http.request({
+          method,
+          url,
+          headers,
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        });
+        if (!sent.ok) return sent;
+        const response = sent.value;
+        return response.status >= 200 && response.status < 300
+          ? ok(response)
+          : err(errorFromResponse(response, where, clock.now()));
+      },
+      { ...retryOptions, shouldRetry: (error) => (method === 'POST' ? error.code === 'RATE_LIMITED' : error.retryable) },
+    );
+  }
+
+  async function call<T>(method: HttpMethod, path: string, schema: Schema<T>, body?: unknown): Promise<Result<T, ForgeError>> {
+    const url = root + path;
+    const response = await send(method, url, body);
+    return response.ok ? decode(response.value, schema, describeTarget({ method, url })) : response;
+  }
+
+  async function paginate<T>(path: string, item: Schema<T>): Promise<Result<T[], ForgeError>> {
+    const items: T[] = [];
+    let url: string | undefined = `${root}${path}?per_page=100`;
+    for (let page = 1; url !== undefined; page++) {
+      if (page > maxPages) {
+        return err(new ForgeError('UPSTREAM', `${describeTarget({ method: 'GET', url })}: more than ${maxPages} pages`));
+      }
+      const response = await send('GET', url);
+      if (!response.ok) return response;
+      const decoded = decode(response.value, array(item), describeTarget({ method: 'GET', url }));
+      if (!decoded.ok) return decoded;
+      items.push(...decoded.value);
+      const next = parseLinkHeader(response.value.headers['link'] ?? '')['next'];
+      if (next !== undefined && !sameOrigin(next, base)) {
+        return err(new ForgeError('UPSTREAM', 'refusing to follow a pagination link to another origin'));
+      }
+      url = next;
+    }
+    return ok(items);
+  }
+
+  return {
+    async getPullRequest(ref, number) {
+      const path = repoPath(ref, 'pulls', number);
+      return path.ok ? call('GET', path.value, pullRequestSchema) : path;
+    },
+    async listPullRequestFiles(ref, number) {
+      const path = repoPath(ref, 'pulls', number);
+      return path.ok ? paginate(`${path.value}/files`, pullRequestFileSchema) : path;
+    },
+    async createIssueComment(ref, issueNumber, body) {
+      const path = repoPath(ref, 'issues', issueNumber);
+      return path.ok ? call('POST', `${path.value}/comments`, issueCommentSchema, { body }) : path;
+    },
+    async updateIssueComment(ref, commentId, body) {
+      const path = repoPath(ref, 'issues/comments', commentId);
+      return path.ok ? call('PATCH', path.value, issueCommentSchema, { body }) : path;
+    },
+    async createReview(ref, number, input) {
+      const path = repoPath(ref, 'pulls', number);
+      if (!path.ok) return path;
+      const payload = reviewPayload(input);
+      return payload.ok ? call('POST', `${path.value}/reviews`, reviewSchema, payload.value) : payload;
+    },
+    async addLabels(ref, issueNumber, labels) {
+      const path = repoPath(ref, 'issues', issueNumber);
+      if (!path.ok) return path;
+      if (labels.length === 0 || labels.some((label) => typeof label !== 'string' || label.trim() === '')) {
+        return err(new ForgeError('INVALID_INPUT', 'labels must be a non-empty list of non-blank names'));
+      }
+      const added = await call('POST', `${path.value}/labels`, array(labelSchema), { labels });
+      return added.ok ? ok(added.value.map((label) => label.name)) : added;
+    },
+  };
+}
+
+function repoPath(ref: RepoRef, collection: string, id: number): Result<string, ForgeError> {
+  for (const [name, value] of [['owner', ref.owner], ['repo', ref.repo]] as const) {
+    if (typeof value !== 'string' || !NAME.test(value) || value === '.' || value === '..') {
+      return err(new ForgeError('INVALID_INPUT', `invalid ${name} name`, { details: { [name]: String(value).slice(0, 100) } }));
+    }
+  }
+  if (!Number.isSafeInteger(id) || id < 1) {
+    return err(new ForgeError('INVALID_INPUT', `expected a positive integer id, got ${id}`));
+  }
+  return ok(`/repos/${ref.owner}/${ref.repo}/${collection}/${id}`);
+}
+
+function reviewPayload(input: CreateReviewInput): Result<Record<string, unknown>, ForgeError> {
+  const comments = input.comments ?? [];
+  for (const [i, c] of comments.entries()) {
+    const startOk = c.startLine === undefined || (Number.isSafeInteger(c.startLine) && c.startLine >= 1 && c.startLine < c.line);
+    if (c.path === '' || !Number.isSafeInteger(c.line) || c.line < 1 || !startOk) {
+      return err(new ForgeError('INVALID_INPUT', `review comment ${i} needs a path, a positive line and a startLine before it`));
+    }
+  }
+  return ok({
+    ...(input.body === undefined ? {} : { body: input.body }),
+    ...(input.event === undefined ? {} : { event: input.event }),
+    ...(input.commitId === undefined ? {} : { commit_id: input.commitId }),
+    comments: comments.map((c) => ({
+      path: c.path,
+      line: c.line,
+      side: c.side ?? 'RIGHT',
+      body: c.body,
+      ...(c.startLine === undefined ? {} : { start_line: c.startLine, start_side: c.side ?? 'RIGHT' }),
+    })),
+  });
+}
+
+function decode<T>(response: HttpResponse, schema: Schema<T>, where: string): Result<T, ForgeError> {
+  let json: unknown;
+  try {
+    json = JSON.parse(response.body);
+  } catch (cause) {
+    return err(new ForgeError('UPSTREAM', `${where}: response is not JSON`, { cause }));
+  }
+  const parsed = parse(schema, json, { maxIssues: 5 });
+  return parsed.ok
+    ? parsed
+    : err(new ForgeError('UPSTREAM', `${where}: unexpected response shape`, { details: { issues: parsed.error } }));
+}
+
+function sameOrigin(url: string, base: URL): boolean {
+  try {
+    return new URL(url).origin === base.origin;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Parses an RFC 8288 `Link` header into a map from `rel` to URL, as GitHub
+ * sends it for pagination: `<https://…?page=2>; rel="next", <…>; rel="last"`.
+ * Malformed parts are skipped.
+ */
+export function parseLinkHeader(header: string): Record<string, string> {
+  const links = new Map<string, string>();
+  // Scanning for <…> keeps commas inside a URL intact; the two classes are disjoint, so this is linear.
+  for (const match of header.matchAll(/<([^>]*)>([^<]*)/g)) {
+    const rel = /(?:^|;)\s*rel\s*=\s*"?([^";,]+)"?/i.exec(match[2] ?? '');
+    if (rel?.[1] === undefined) continue;
+    for (const name of rel[1].trim().split(/\s+/)) {
+      if (!links.has(name)) links.set(name, match[1] ?? '');
+    }
+  }
+  // fromEntries defines own properties, so a rel of "__proto__" stays a plain key.
+  return Object.fromEntries(links);
+}
+
+/**
+ * Turns a non-2xx GitHub response into a `ForgeError`. `nowMs` is the current
+ * time, used to turn `x-ratelimit-reset` (epoch seconds) into a wait. GitHub's
+ * own error message is kept in `details.githubMessage`, shortened and stripped
+ * of control characters, since it is untrusted text.
+ */
+export function errorFromResponse(response: HttpResponse, where: string, nowMs: number): ForgeError {
+  const { status, headers } = response;
+  const githubMessage = readGithubMessage(response.body);
+  const details = {
+    status,
+    ...(headers['x-github-request-id'] === undefined ? {} : { requestId: headers['x-github-request-id'] }),
+    ...(githubMessage === undefined ? {} : { githubMessage }),
+  };
+  const message = `${where} returned ${status}`;
+  const rateLimited =
+    status === 429 ||
+    (status === 403 &&
+      (headers['x-ratelimit-remaining'] === '0' || headers['retry-after'] !== undefined || /rate limit/i.test(githubMessage ?? '')));
+  if (rateLimited) {
+    const retryAfterMs = rateLimitWait(headers, nowMs);
+    return new ForgeError('RATE_LIMITED', message, { details, ...(retryAfterMs === undefined ? {} : { retryAfterMs }) });
+  }
+  if (status === 401 || status === 403) return new ForgeError('UNAUTHORIZED', message, { details });
+  if (status === 404) return new ForgeError('NOT_FOUND', message, { details });
+  if (status >= 400 && status < 500) return new ForgeError('INVALID_INPUT', message, { details });
+  return new ForgeError('UPSTREAM', message, { details });
+}
+
+function rateLimitWait(headers: Readonly<Record<string, string>>, nowMs: number): number | undefined {
+  const retryAfter = headers['retry-after']?.trim();
+  if (retryAfter !== undefined && retryAfter !== '') {
+    if (/^\d+$/.test(retryAfter)) return Number(retryAfter) * 1000;
+    const date = Date.parse(retryAfter);
+    if (Number.isFinite(date)) return Math.max(0, date - nowMs);
+  }
+  const reset = headers['x-ratelimit-reset']?.trim();
+  if (headers['x-ratelimit-remaining'] === '0' && reset !== undefined && /^\d+$/.test(reset)) {
+    return Math.max(0, Number(reset) * 1000 - nowMs);
+  }
+  // GitHub's guidance for a secondary limit without headers: wait at least a minute.
+  return SECONDARY_LIMIT_WAIT_MS;
+}
+
+function readGithubMessage(body: string): string | undefined {
+  try {
+    const parsed: unknown = JSON.parse(body);
+    const message = typeof parsed === 'object' && parsed !== null ? (parsed as { message?: unknown }).message : undefined;
+    if (typeof message !== 'string') return undefined;
+    return message.replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ').slice(0, MAX_GITHUB_MESSAGE);
+  } catch {
+    return undefined;
+  }
+}
