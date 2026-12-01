@@ -68,7 +68,7 @@ Status values: `todo`, `review (PR #n)`, `done (PR #n)`, `blocked: <reason>`. Si
 - Acceptance: tests against the fake client for each call, pagination across 3 pages, and rate-limit retry.
 
 ### FC-010 Upsert a sticky PR comment
-- Status: review
+- Status: review (PR #10)
 - Size: S
 - Depends on: FC-005, FC-009
 - Goal: `upsertStickyComment(pr, marker, body)` finds an existing comment with the hidden marker and updates it, otherwise creates one.
