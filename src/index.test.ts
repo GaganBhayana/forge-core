@@ -25,3 +25,9 @@ test('exposes the REST client and the http namespace', async () => {
   assert.equal(typeof forge.http.createFetchClient, 'function');
   assert.equal(typeof forge.http.FakeHttpClient, 'function');
 });
+
+test('exposes sticky comment upsert in the github namespace', async () => {
+  const forge = await import('./index.ts');
+  assert.equal(typeof forge.github.upsertStickyComment, 'function');
+  assert.equal(forge.github.MAX_COMMENT_LENGTH, 65_536);
+});
