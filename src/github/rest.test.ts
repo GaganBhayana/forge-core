@@ -129,6 +129,20 @@ describe('createGitHubRest requests', () => {
     assert.deepEqual(http.requests.map((r) => r.url), [`${API}/repos/octo/hello-world/issues/7/comments?per_page=100`, page2]);
   });
 
+  it('deletes an issue comment', async () => {
+    const { http, gh } = setup([jsonResponse(204, undefined), jsonResponse(404, { message: 'Not Found' })]);
+    const deleted = await gh.deleteIssueComment(REF, 99);
+    assert.ok(deleted.ok);
+    assert.deepEqual([http.requests[0]?.method, http.requests[0]?.url, http.requests[0]?.body], ['DELETE', `${API}/repos/octo/hello-world/issues/comments/99`, undefined]);
+    const missing = await gh.deleteIssueComment(REF, 99);
+    assert.ok(!missing.ok);
+    assert.equal(missing.error.code, 'NOT_FOUND');
+    const invalid = await gh.deleteIssueComment({ owner: 'octo', repo: '..' }, 99);
+    assert.ok(!invalid.ok);
+    assert.equal(invalid.error.code, 'INVALID_INPUT');
+    assert.equal(http.requests.length, 2);
+  });
+
   it('creates and updates issue comments', async () => {
     const { http, gh } = setup([jsonResponse(201, comment), jsonResponse(200, { ...comment, body: 'edited', user: null })]);
     const created = await gh.createIssueComment(REF, 7, 'hi');

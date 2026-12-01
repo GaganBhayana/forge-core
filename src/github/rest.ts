@@ -111,6 +111,8 @@ export interface GitHubRest {
   listIssueComments(ref: RepoRef, issueNumber: number): Promise<Result<IssueComment[], ForgeError>>;
   createIssueComment(ref: RepoRef, issueNumber: number, body: string): Promise<Result<IssueComment, ForgeError>>;
   updateIssueComment(ref: RepoRef, commentId: number, body: string): Promise<Result<IssueComment, ForgeError>>;
+  /** Deletes an issue or PR comment. */
+  deleteIssueComment(ref: RepoRef, commentId: number): Promise<Result<void, ForgeError>>;
   createReview(ref: RepoRef, number: number, input: CreateReviewInput): Promise<Result<PullRequestReview, ForgeError>>;
   /** Adds labels to an issue or PR and returns every label it now has. */
   addLabels(ref: RepoRef, issueNumber: number, labels: readonly string[]): Promise<Result<string[], ForgeError>>;
@@ -233,6 +235,12 @@ export function createGitHubRest(options: GitHubRestOptions): GitHubRest {
     async updateIssueComment(ref, commentId, body) {
       const path = repoPath(ref, 'issues/comments', commentId);
       return path.ok ? call('PATCH', path.value, issueCommentSchema, { body }) : path;
+    },
+    async deleteIssueComment(ref, commentId) {
+      const path = repoPath(ref, 'issues/comments', commentId);
+      if (!path.ok) return path;
+      const deleted = await send('DELETE', root + path.value);
+      return deleted.ok ? ok(undefined) : deleted;
     },
     async createReview(ref, number, input) {
       const path = repoPath(ref, 'pulls', number);

@@ -93,16 +93,47 @@ describe('upsertStickyComment', () => {
     assert.deepEqual(sent().map(([method]) => method), ['GET', 'POST']);
   });
 
-  it('finds its comment on a later page and updates the oldest of several', async () => {
+  it('finds its comment on a later page, updates the oldest of several and deletes the newer ones', async () => {
     const page2 = 'https://api.github.com/repositories/1/issues/7/comments?per_page=100&page=2';
     const { rest, sent } = setup([
       jsonResponse(200, [comment(1, 'hi', human)], { link: `<${page2}>; rel="next"` }),
-      jsonResponse(200, [comment(6, `${MARKER}\nold`), comment(8, `${MARKER}\nduplicate`)]),
+      jsonResponse(200, [comment(6, `${MARKER}\nold`), comment(8, `${MARKER}\nduplicate`), comment(9, `${MARKER}\nx`, human)]),
       jsonResponse(200, comment(6, `${MARKER}\nnew`)),
+      jsonResponse(204, undefined),
     ]);
     const result = await upsertStickyComment(rest, PR, MARKER, 'new', APP);
     assert.ok(result.ok);
-    assert.equal(sent()[2]?.[1], '/issues/comments/6');
+    assert.equal(result.value.action, 'updated');
+    assert.deepEqual(result.value.removed, [8]);
+    assert.deepEqual(sent().slice(2).map(([method, path]) => [method, path]), [
+      ['PATCH', '/issues/comments/6'],
+      ['DELETE', '/issues/comments/8'],
+    ]);
+  });
+
+  it('deletes duplicates even when the kept comment is already current', async () => {
+    const { rest, sent } = setup([
+      jsonResponse(200, [comment(6, `${MARKER}\nScore: 80`), comment(7, `${MARKER}\nScore: 40`), comment(8, `${MARKER}\nScore: 50`)]),
+      jsonResponse(204, undefined),
+      jsonResponse(404, { message: 'Not Found' }),
+    ]);
+    const result = await upsertStickyComment(rest, PR, MARKER, 'Score: 80', APP);
+    assert.ok(result.ok);
+    assert.equal(result.value.action, 'unchanged');
+    assert.deepEqual(result.value.removed, [7, 8], 'a duplicate someone else already deleted counts as removed');
+    assert.deepEqual(sent().slice(1).map(([method]) => method), ['DELETE', 'DELETE']);
+  });
+
+  it('still succeeds when a duplicate cannot be deleted', async () => {
+    const { rest } = setup([
+      jsonResponse(200, [comment(6, `${MARKER}\nold`), comment(8, `${MARKER}\nduplicate`)]),
+      jsonResponse(200, comment(6, `${MARKER}\nnew`)),
+      jsonResponse(403, { message: 'Resource not accessible by integration' }),
+    ]);
+    const result = await upsertStickyComment(rest, PR, MARKER, 'new', APP);
+    assert.ok(result.ok);
+    assert.equal(result.value.action, 'updated');
+    assert.deepEqual(result.value.removed, []);
   });
 
   it('matches the author ignoring case', async () => {
@@ -135,6 +166,20 @@ describe('upsertStickyComment', () => {
     assert.ok(!updated.ok);
     assert.equal(updated.error.code, 'INVALID_INPUT');
     assert.equal(updating.http.requests.length, 2);
+  });
+
+  it('sends a body exactly at the length limit, marker included', async () => {
+    const body = 'x'.repeat(MAX_COMMENT_LENGTH - MARKER.length - 1);
+    const { rest, http } = setup([jsonResponse(200, []), jsonResponse(201, comment(2, `${MARKER}\n${body}`))]);
+    const result = await upsertStickyComment(rest, PR, MARKER, body, APP);
+    assert.ok(result.ok);
+    assert.equal(JSON.parse(http.requests[1]?.body ?? '{}').body.length, MAX_COMMENT_LENGTH);
+
+    const over = setup([]);
+    const refused = await upsertStickyComment(over.rest, PR, MARKER, `${body}x`, APP);
+    assert.ok(!refused.ok);
+    assert.equal(refused.error.code, 'INVALID_INPUT');
+    assert.equal(over.http.requests.length, 0);
   });
 
   it('refuses a body GitHub would reject, before any request', async () => {

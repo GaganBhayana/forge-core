@@ -22,6 +22,8 @@ export interface StickyCommentOptions {
 export interface StickyCommentResult {
   readonly action: 'created' | 'updated' | 'unchanged';
   readonly comment: IssueComment;
+  /** Ids of newer duplicate sticky comments that were deleted (see {@link upsertStickyComment}). */
+  readonly removed: readonly number[];
 }
 
 /** GitHub rejects comment bodies longer than this many characters. */
@@ -35,10 +37,12 @@ const MARKER = /^<!--(?:(?!-->)[^\r\n])*-->$/;
  * The comment is recognised by `marker`, a one-line HTML comment such as
  * `<!-- forge-core:report tool=proof -->`, on its first line. The body is sent
  * with the marker as its first line (added when missing). Only comments by
- * `options.author` count; when several match, the oldest is updated. If that
- * comment is deleted between the lookup and the update, a new one is created.
- * An identical body (ignoring CRLF versus LF) is left alone, so reruns do not
- * notify anyone.
+ * `options.author` count; when several match (two runs that raced to create
+ * it), the oldest is kept and the newer ones are deleted, so no stale copy
+ * stays on the PR. Deleting is best effort: a failed delete is left for the
+ * next run and does not fail the call. If the kept comment is deleted between
+ * the lookup and the update, a new one is created. An identical body
+ * (ignoring CRLF versus LF) is left alone, so reruns do not notify anyone.
  *
  * Throws a `TypeError` for a malformed marker (a programmer error). API
  * failures, and a body over {@link MAX_COMMENT_LENGTH}, return a `ForgeError`.
@@ -65,16 +69,34 @@ export async function upsertStickyComment(
 
   const comments = await rest.listIssueComments(pr, pr.number);
   if (!comments.ok) return comments;
-  const existing = comments.value.find((c) => isSticky(c, marker, options.author));
+  const [existing, ...duplicates] = comments.value.filter((c) => isSticky(c, marker, options.author));
 
+  let done: Omit<StickyCommentResult, 'removed'> | undefined;
   if (existing !== undefined) {
-    if (sameText(existing.body ?? '', full)) return ok({ action: 'unchanged', comment: existing });
-    const updated = await rest.updateIssueComment(pr, existing.id, full);
-    if (updated.ok) return ok({ action: 'updated', comment: updated.value });
-    if (updated.error.code !== 'NOT_FOUND') return updated;
+    if (sameText(existing.body ?? '', full)) {
+      done = { action: 'unchanged', comment: existing };
+    } else {
+      const updated = await rest.updateIssueComment(pr, existing.id, full);
+      if (updated.ok) done = { action: 'updated', comment: updated.value };
+      else if (updated.error.code !== 'NOT_FOUND') return updated;
+    }
   }
-  const created = await rest.createIssueComment(pr, pr.number, full);
-  return created.ok ? ok({ action: 'created', comment: created.value }) : created;
+  if (done === undefined) {
+    const created = await rest.createIssueComment(pr, pr.number, full);
+    if (!created.ok) return created;
+    done = { action: 'created', comment: created.value };
+  }
+  return ok({ ...done, removed: await removeDuplicates(rest, pr, duplicates) });
+}
+
+/** Deletes each duplicate, best effort, and returns the ids that are gone. */
+async function removeDuplicates(rest: GitHubRest, pr: IssueRef, duplicates: readonly IssueComment[]): Promise<number[]> {
+  const removed: number[] = [];
+  for (const duplicate of duplicates) {
+    const deleted = await rest.deleteIssueComment(pr, duplicate.id);
+    if (deleted.ok || deleted.error.code === 'NOT_FOUND') removed.push(duplicate.id);
+  }
+  return removed;
 }
 
 /** True when `comment` was written by `author` and its first line is exactly `marker`. */
