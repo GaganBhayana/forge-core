@@ -117,6 +117,18 @@ describe('createGitHubRest requests', () => {
     assert.equal(http.requests.length, 2);
   });
 
+  it('lists issue comments across pages', async () => {
+    const page2 = `${API}/repositories/1/issues/7/comments?per_page=100&page=2`;
+    const { http, gh } = setup([
+      jsonResponse(200, [comment], { link: `<${page2}>; rel="next"` }),
+      jsonResponse(200, [{ ...comment, id: 100, body: undefined, user: null }]),
+    ]);
+    const result = await gh.listIssueComments(REF, 7);
+    assert.ok(result.ok);
+    assert.deepEqual(result.value.map((c) => [c.id, c.body, c.user?.login]), [[99, 'hi', 'octocat'], [100, undefined, undefined]]);
+    assert.deepEqual(http.requests.map((r) => r.url), [`${API}/repos/octo/hello-world/issues/7/comments?per_page=100`, page2]);
+  });
+
   it('creates and updates issue comments', async () => {
     const { http, gh } = setup([jsonResponse(201, comment), jsonResponse(200, { ...comment, body: 'edited', user: null })]);
     const created = await gh.createIssueComment(REF, 7, 'hi');

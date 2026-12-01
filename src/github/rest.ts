@@ -107,6 +107,8 @@ export interface GitHubRest {
   getPullRequest(ref: RepoRef, number: number): Promise<Result<PullRequest, ForgeError>>;
   /** All changed files, following `Link` pagination 100 files at a time. */
   listPullRequestFiles(ref: RepoRef, number: number): Promise<Result<PullRequestFile[], ForgeError>>;
+  /** All comments on an issue or PR conversation, oldest first, following `Link` pagination. */
+  listIssueComments(ref: RepoRef, issueNumber: number): Promise<Result<IssueComment[], ForgeError>>;
   createIssueComment(ref: RepoRef, issueNumber: number, body: string): Promise<Result<IssueComment, ForgeError>>;
   updateIssueComment(ref: RepoRef, commentId: number, body: string): Promise<Result<IssueComment, ForgeError>>;
   createReview(ref: RepoRef, number: number, input: CreateReviewInput): Promise<Result<PullRequestReview, ForgeError>>;
@@ -219,6 +221,10 @@ export function createGitHubRest(options: GitHubRestOptions): GitHubRest {
     async listPullRequestFiles(ref, number) {
       const path = repoPath(ref, 'pulls', number);
       return path.ok ? paginate(`${path.value}/files`, pullRequestFileSchema) : path;
+    },
+    async listIssueComments(ref, issueNumber) {
+      const path = repoPath(ref, 'issues', issueNumber);
+      return path.ok ? paginate(`${path.value}/comments`, issueCommentSchema) : path;
     },
     async createIssueComment(ref, issueNumber, body) {
       const path = repoPath(ref, 'issues', issueNumber);
