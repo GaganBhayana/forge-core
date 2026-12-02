@@ -11,3 +11,4 @@ export * as schema from './schema/index.ts';
 export * as evidence from './evidence/index.ts';
 export * as github from './github/index.ts';
 export * as http from './http/index.ts';
+export * as llm from './llm/index.ts';
