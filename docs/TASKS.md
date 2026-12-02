@@ -75,7 +75,7 @@ Status values: `todo`, `review (PR #n)`, `done (PR #n)`, `blocked: <reason>`. Si
 - Acceptance: tests for create, update and "marker appears in another user's comment" (ignored unless authored by the app).
 
 ### FC-011 LLM provider interface, budget ledger, injection guard
-- Status: review
+- Status: review (PR #11)
 - Size: M
 - Depends on: FC-001, FC-004
 - Goal: `src/llm/types.ts` (`LlmProvider.complete({ system, messages, maxTokens, json? })` returning text, usage and cost); `src/llm/budget.ts` ledger with per-run USD and token caps that refuses calls past the cap; `src/llm/guard.ts` `asUntrustedData(label, text)` that fences text, neutralises fence-breaking sequences and adds a do-not-follow instruction; a fake provider for tests.
