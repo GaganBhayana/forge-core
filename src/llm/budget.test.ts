@@ -13,6 +13,12 @@ describe('estimateInputTokens', () => {
     assert.equal(estimateInputTokens({ system: 'abcd', messages: [{ role: 'user', content: 'e' }], maxTokens: 1 }), 2);
     assert.equal(estimateInputTokens({ messages: [], maxTokens: 1 }), 0);
   });
+
+  it('counts each non-ASCII code point as a token so non-Latin text is not under-reserved', () => {
+    assert.equal(estimateInputTokens({ messages: [{ role: 'user', content: '漢'.repeat(1000) }], maxTokens: 1 }), 1000);
+    // 8 ASCII characters (2 tokens) + 2 Cyrillic letters + 1 emoji (one code point, two UTF-16 units)
+    assert.equal(estimateInputTokens({ messages: [{ role: 'user', content: 'fix bug жк🚀' }], maxTokens: 1 }), 5);
+  });
 });
 
 describe('BudgetLedger', () => {

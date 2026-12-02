@@ -2,7 +2,12 @@ import { ForgeError } from '../util/errors.ts';
 import { err, ok, type Result } from '../util/result.ts';
 import { costOf, totalTokens, type CompletionRequest, type LlmProvider, type Pricing, type Usage } from './types.ts';
 
-/** Caps for one run. Both are hard limits. */
+/**
+ * Caps for one run. A call is refused when its reservation could pass a cap.
+ * Reservations use an estimate of the input size (see {@link estimateInputTokens}),
+ * so a call whose real input beats the estimate can finish slightly past a cap;
+ * every later call is then refused. Leave a margin when sizing the caps.
+ */
 export interface BudgetLimits {
   /** Most the run may spend, in US dollars. */
   readonly maxUsd: number;
@@ -11,7 +16,9 @@ export interface BudgetLimits {
   /**
    * Prices of the model in use. With pricing, a call is refused up front when its
    * worst case (estimated input plus `maxTokens` output) could pass `maxUsd`.
-   * Without it, calls are refused once the recorded spend reaches `maxUsd`.
+   * Without it, calls are refused only once the recorded spend reaches `maxUsd`,
+   * so calls already in flight together can pass it. Set pricing to make the
+   * dollar cap hold for concurrent calls.
    */
   readonly pricing?: Pricing;
 }
@@ -33,13 +40,24 @@ export interface Reservation {
 }
 
 /**
- * Rough input size of a request: one token per four characters, rounded up.
- * Used only to reserve room before a call; the provider's usage is what gets recorded.
+ * Rough input size of a request, leaning high: one token per four ASCII characters
+ * plus one token per other code point, rounded up. Non-Latin scripts such as CJK
+ * take about a token per character, so counting them at four per token would
+ * under-reserve them. Used only to reserve room before a call; the provider's usage
+ * is what gets recorded.
  */
 export function estimateInputTokens(request: CompletionRequest): number {
-  let chars = request.system?.length ?? 0;
-  for (const message of request.messages) chars += message.content.length;
-  return Math.ceil(chars / 4);
+  let ascii = 0;
+  let other = 0;
+  const count = (text: string): void => {
+    for (const char of text) {
+      if (char.charCodeAt(0) < 0x80) ascii += 1;
+      else other += 1;
+    }
+  };
+  count(request.system ?? '');
+  for (const message of request.messages) count(message.content);
+  return Math.ceil(ascii / 4) + other;
 }
 
 function isAmount(value: number): boolean {
