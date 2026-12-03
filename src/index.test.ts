@@ -39,3 +39,9 @@ test('exposes the llm namespace', async () => {
   assert.equal(typeof forge.llm.withBudget, 'function');
   assert.equal(typeof forge.llm.FakeLlmProvider, 'function');
 });
+
+test('exposes the sandbox namespace', async () => {
+  const forge = await import('./index.ts');
+  assert.equal(typeof forge.sandbox.createLocalRunner, 'function');
+  assert.equal(forge.sandbox.DEFAULT_MAX_OUTPUT_BYTES, 1024 * 1024);
+});
