@@ -82,7 +82,7 @@ Status values: `todo`, `review (PR #n)`, `done (PR #n)`, `blocked: <reason>`. Si
 - Acceptance: tests for budget refusal, cost accumulation and that guard output cannot be closed early by hostile input.
 
 ### FC-012 Local sandbox runner
-- Status: todo
+- Status: review (PR #12)
 - Size: M
 - Depends on: FC-001, FC-003
 - Goal: `src/sandbox/local.ts` implementing `Runner.run(command, args, { cwd, env, timeoutMs, maxOutputBytes })` with `child_process.spawn` (no shell), an empty-by-default environment plus an allowlist, a hard timeout that kills the process group, and output truncation.
