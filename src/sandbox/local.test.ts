@@ -4,7 +4,7 @@ import { chmod, mkdtemp, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { buildChildEnv, createLocalRunner } from './local.ts';
+import { EXIT_DRAIN_MS, buildChildEnv, createLocalRunner } from './local.ts';
 import type { RunOutput } from './types.ts';
 import type { Clock } from '../util/clock.ts';
 import type { Result } from '../util/result.ts';
@@ -116,6 +116,27 @@ describe('createLocalRunner timeout', () => {
     await delay(1_000);
     assert.equal(await exists(marker), false, 'the leftover background process should have been killed');
   });
+
+  // Starts a detached (setsid) grandchild that inherits stdout and lives for 3 s.
+  const escape = 'require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 3000)"], { detached: true, stdio: ["ignore", "inherit", "inherit"] }).unref();';
+
+  it('returns soon after exit when a process outside the group holds the pipes', async () => {
+    const started = Date.now();
+    const out = value(await createLocalRunner().run(...node(`${escape} setTimeout(() => console.log("done"), 300)`), { cwd: dir, timeoutMs: 10_000 }));
+    const elapsed = Date.now() - started;
+    assert.ok(elapsed < EXIT_DRAIN_MS + 2_000, `took ${elapsed} ms`);
+    assert.equal(out.exitCode, 0);
+    assert.equal(out.timedOut, false);
+    assert.equal(out.stdout, 'done\n');
+  });
+
+  it('still returns at the timeout when a process outside the group holds the pipes', async () => {
+    const started = Date.now();
+    const out = value(await createLocalRunner().run(...node(`${escape} setInterval(() => {}, 1000)`), { cwd: dir, timeoutMs: 300 }));
+    assert.ok(Date.now() - started < 2_500);
+    assert.equal(out.timedOut, true);
+    assert.equal(out.signal, 'SIGKILL');
+  });
 });
 
 describe('createLocalRunner output cap', () => {
@@ -195,6 +216,18 @@ describe('createLocalRunner environment', () => {
   it('buildChildEnv ignores parent names outside the allowlist', () => {
     assert.deepEqual(buildChildEnv([], { PATH: '/bin' }, {}), {});
     assert.deepEqual(buildChildEnv(['PATH'], { PATH: '/bin' }, { X: '1' }), { PATH: '/bin', X: '1' });
+  });
+
+  it('buildChildEnv copies only own string values from the parent', () => {
+    assert.deepEqual(buildChildEnv(['constructor', 'toString', 'hasOwnProperty'], {}, {}), {});
+    const parent: Record<string, string | undefined> = { UNSET: undefined };
+    assert.deepEqual(buildChildEnv(['UNSET'], parent, {}), {});
+  });
+
+  it('passes a __proto__ variable through as an ordinary name', async () => {
+    const env = JSON.parse('{"__proto__": "p", "A": "1"}') as Record<string, string>;
+    const out = value(await createLocalRunner().run(...printEnv, { cwd: dir, env }));
+    assert.deepEqual(JSON.parse(out.stdout), { ['__proto__']: 'p', A: '1' });
   });
 });
 

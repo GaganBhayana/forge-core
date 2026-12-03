@@ -12,6 +12,11 @@ export const DEFAULT_TIMEOUT_MS = 60_000;
 export const DEFAULT_MAX_OUTPUT_BYTES = 1024 * 1024;
 /** Longest timeout `setTimeout` can hold; larger values would fire at once. */
 const MAX_TIMEOUT_MS = 2_147_483_647;
+/**
+ * After the command exits, how long to keep reading output that is still open.
+ * Only processes that left the group can hold the pipes by then.
+ */
+export const EXIT_DRAIN_MS = 1_000;
 
 /** Options for {@link createLocalRunner}. */
 export interface LocalRunnerOptions {
@@ -37,8 +42,9 @@ export interface LocalRunnerOptions {
  * The child leads its own process group. On timeout the whole group gets SIGKILL,
  * and when the command exits any processes it left in its group are killed too.
  * Process groups are POSIX: a process that moves to another group or session
- * (`setsid`, `setpgid`) is not killed, though the run still returns at the timeout.
- * On Windows only the direct child is killed.
+ * (`setsid`, `setpgid`, a detached daemon) is not killed. The run stops reading
+ * its output {@link EXIT_DRAIN_MS} after the command exits, or at the timeout if
+ * the command is still running. On Windows only the direct child is killed.
  */
 export function createLocalRunner(options: LocalRunnerOptions = {}): Runner {
   const inheritEnv = options.inheritEnv ?? [];
@@ -93,19 +99,22 @@ function assertEnvName(name: string): void {
 
 /**
  * The child's environment: allowlisted names copied from `parentEnv`, then
- * `env` on top. Nothing else from the parent gets through.
+ * `env` on top. Nothing else from the parent gets through. Only own string
+ * values count, so names like `constructor` never pick up inherited members,
+ * and `__proto__` is kept as an ordinary variable.
  */
 export function buildChildEnv(
   inheritEnv: readonly string[],
   parentEnv: Readonly<Record<string, string | undefined>>,
   env: Readonly<Record<string, string>>,
 ): Record<string, string> {
-  const result: Record<string, string> = {};
+  const entries = new Map<string, string>();
   for (const name of inheritEnv) {
-    const value = parentEnv[name];
-    if (value !== undefined) result[name] = value;
+    const value = Object.hasOwn(parentEnv, name) ? parentEnv[name] : undefined;
+    if (typeof value === 'string') entries.set(name, value);
   }
-  return Object.assign(result, env);
+  for (const [name, value] of Object.entries(env)) entries.set(name, value);
+  return Object.fromEntries(entries);
 }
 
 /** Spawn reports a missing cwd as a missing command, so check it first for a clear error. */
@@ -155,17 +164,25 @@ function spawnAndCollect(command: string, args: readonly string[], settings: Spa
   child.stderr?.on('data', (chunk: Buffer) => stderr.push(chunk));
 
   return new Promise((resolve) => {
+    let exited = false;
     let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      killGroup(child);
-      // A process that left the group may still hold the pipes; stop waiting on them.
+    let drainTimer: NodeJS.Timeout | undefined;
+    // A process that left the group may still hold the pipes; stop waiting on them.
+    const closePipes = (): void => {
       child.stdout?.destroy();
       child.stderr?.destroy();
+    };
+    const timer = setTimeout(() => {
+      if (!exited) {
+        timedOut = true;
+        killGroup(child);
+      }
+      closePipes();
     }, settings.timeoutMs);
 
     const finish = (result: Result<RunOutput, ForgeError>): void => {
       clearTimeout(timer);
+      clearTimeout(drainTimer);
       resolve(result);
     };
 
@@ -175,8 +192,13 @@ function spawnAndCollect(command: string, args: readonly string[], settings: Spa
         finish(err(new ForgeError(spawnErrorCode(error), `cannot start ${command}`, { cause: error })));
       }
     });
-    // Clean up anything the command left running in its group, so the pipes close.
-    child.once('exit', () => killGroup(child));
+    // Clean up anything the command left running in its group, so the pipes close,
+    // then give escaped processes a short drain before closing the pipes ourselves.
+    child.once('exit', () => {
+      exited = true;
+      killGroup(child);
+      drainTimer = setTimeout(closePipes, EXIT_DRAIN_MS);
+    });
     child.once('close', (exitCode: number | null, signal: NodeJS.Signals | null) => {
       if (child.pid === undefined) return;
       finish(
