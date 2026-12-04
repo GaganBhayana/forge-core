@@ -89,7 +89,7 @@ Status values: `todo`, `review (PR #n)`, `done (PR #n)`, `blocked: <reason>`. Si
 - Acceptance: tests for exit codes, timeout kill, output cap, and that parent environment variables do not leak.
 
 ### FC-013 Public API, docs and v0.1.0
-- Status: review
+- Status: review (PR #13)
 - Size: S
 - Depends on: FC-002, FC-006, FC-008, FC-010, FC-011, FC-012
 - Goal: curate `src/index.ts` exports, add subpath exports in `package.json` (`forge-core/github`, `/evidence`, `/llm`, `/sandbox`, `/schema`, `/util`), write README usage examples, add `tsconfig.build.json` with `rewriteRelativeImportExtensions`, a `prepare` build, and a CHANGELOG entry.
