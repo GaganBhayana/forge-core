@@ -1,0 +1,19 @@
+# Changelog
+
+All notable changes to forge-core are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [semantic versioning](https://semver.org/) (before 1.0, minor versions may break the API).
+
+## [0.1.0] - unreleased
+
+First release: the M1 foundations shared by proof, bumpfix, flakehound, tooltrust and harnessci. Tagged by the weekly release session.
+
+### Added
+
+- `util`: `Result` type and helpers, `ForgeError` with machine-readable codes, secret redaction, a structured JSON logger that redacts, a `Clock` abstraction with a fake, and `retry` with exponential backoff, jitter and `Retry-After` hints.
+- `schema`: a minimal runtime validator (object, string, number, boolean, enum, literal, array, optional, nullable) with static type inference.
+- `evidence`: the finding and report model, a Markdown renderer for PR comments and a SARIF 2.1.0 renderer.
+- `github`: HMAC SHA-256 webhook signature verification in constant time, typed parsing of `pull_request`, `issue_comment`, `check_suite`, `push` and `installation` deliveries, delivery dedup, a minimal REST client with pagination and rate-limit handling, and sticky PR comment upserts.
+- `http`: an `HttpClient` interface over `fetch` and an in-memory fake.
+- `llm`: the `LlmProvider` interface, a budget ledger with token and dollar caps, a prompt-injection guard that fences untrusted text, and a fake provider.
+- `sandbox`: the `Runner` interface and a local process runner with no shell, an empty environment by default, timeouts that kill the process group, and output caps.
+- Package entry points `forge-core`, `forge-core/util`, `/schema`, `/evidence`, `/github`, `/http`, `/llm` and `/sandbox`, built to `dist/` with type declarations by `npm run build` (run on `prepare`).
+- Runnable README examples in `examples/`, checked by a test.

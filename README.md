@@ -6,6 +6,125 @@ Shared engine for trustworthy AI-era developer tools: GitHub App kit, sandbox ru
 
 > Status: pre-alpha, built in public. Follow progress in [docs/TASKS.md](docs/TASKS.md); the full plan is in [docs/PLAN.md](docs/PLAN.md).
 
+## Install
+
+forge-core is not on npm yet. Products depend on a Git tag; npm runs the `prepare` script, which builds `dist/`:
+
+```sh
+npm install github:GaganBhayana/forge-core#v0.1.0
+```
+
+## Entry points
+
+| Import | What it holds |
+| --- | --- |
+| `forge-core` | The utilities below at the top level, and every module as a namespace (`github`, `evidence`, `llm`, ...) |
+| `forge-core/util` | `Result` (`ok`, `err`, `map`, ...), `ForgeError`, secret redaction, `createLogger`, `Clock`, `retry` with backoff |
+| `forge-core/schema` | A tiny runtime validator with static type inference (`object`, `string`, `array`, `parse`, `Infer`) |
+| `forge-core/github` | Webhook signature check, typed event parsing, delivery dedup, a minimal REST client, sticky PR comments |
+| `forge-core/http` | The `HttpClient` interface over `fetch`, and `FakeHttpClient` for tests |
+| `forge-core/evidence` | The finding and report model, Markdown and SARIF 2.1.0 renderers |
+| `forge-core/llm` | The `LlmProvider` interface, a budget ledger, the prompt-injection guard and `FakeLlmProvider` |
+| `forge-core/sandbox` | The `Runner` interface and a local process runner with timeouts, output caps and an empty environment |
+
+Expected failures come back as a `Result` (`{ ok: true, value }` or `{ ok: false, error }`, where `error` is a `ForgeError` with a `code`); functions throw only for programmer errors.
+
+## Examples
+
+These are the files in [`examples/`](examples/); a test runs each one and checks that this README shows it unchanged.
+
+Verify and parse a webhook delivery:
+
+```ts
+// examples/webhook.ts
+import { err, ok, type ForgeError, type Result } from 'forge-core';
+import { SIGNATURE_HEADER, parseWebhookEvent, verifySignature, type WebhookHeaders } from 'forge-core/github';
+
+/** Verifies a webhook delivery, parses it and describes what happened. */
+export function handleDelivery(secret: string, headers: WebhookHeaders, rawBody: string): Result<string, ForgeError> {
+  const verified = verifySignature(secret, rawBody, headers[SIGNATURE_HEADER]);
+  if (!verified.ok) return err(verified.error);
+  const parsed = parseWebhookEvent(headers, rawBody);
+  if (!parsed.ok) return err(parsed.error);
+  const event = parsed.value;
+  switch (event.type) {
+    case 'pull_request':
+      return ok(`PR #${event.payload.number} ${event.payload.action} in ${event.payload.repository.full_name}`);
+    case 'unknown':
+      return ok(`ignored ${event.name}`);
+    default:
+      return ok(`${event.type} received`);
+  }
+}
+```
+
+Render findings as a PR comment and as SARIF for code scanning:
+
+```ts
+// examples/evidence.ts
+import { renderMarkdown, renderSarif, type Report } from 'forge-core/evidence';
+
+/** Builds a one-finding report and renders it for a PR comment and for code scanning. */
+export function renderExampleReport(generatedAt: string): { markdown: string; sarif: string } {
+  const report: Report = {
+    tool: 'proof',
+    version: '0.1.0',
+    subject: { kind: 'pull_request', name: 'octo/repo#12' },
+    summary: 'One test file changed without a matching source change.',
+    generatedAt,
+    findings: [
+      {
+        id: 'tests-only-1',
+        ruleId: 'tests-only',
+        title: 'Only tests changed',
+        severity: 'low',
+        confidence: 0.8,
+        message: 'The PR edits a test but no code under src/.',
+        evidence: [{ file: 'src/add.test.ts', startLine: 3, endLine: 5 }],
+        links: [],
+      },
+    ],
+  };
+  return { markdown: renderMarkdown(report), sarif: renderSarif(report) };
+}
+```
+
+Send untrusted text to a model inside a fenced data block, with a hard budget:
+
+```ts
+// examples/llm.ts
+import { err, ok, type ForgeError, type Result } from 'forge-core';
+import { BudgetLedger, UNTRUSTED_DATA_SYSTEM_NOTE, asUntrustedData, withBudget, type LlmProvider } from 'forge-core/llm';
+
+/** Asks a model to summarise an untrusted PR body, within a hard budget for the run. */
+export async function summarise(provider: LlmProvider, prBody: string): Promise<Result<string, ForgeError>> {
+  const ledger = new BudgetLedger({ maxUsd: 0.25, maxTokens: 20_000 });
+  const model = withBudget(provider, ledger);
+  const reply = await model.complete({
+    system: `Summarise pull requests in one sentence. ${UNTRUSTED_DATA_SYSTEM_NOTE}`,
+    messages: [{ role: 'user', content: asUntrustedData('pull request body', prBody) }],
+    maxTokens: 200,
+  });
+  return reply.ok ? ok(reply.value.text) : err(reply.error);
+}
+```
+
+Run a command without a shell or inherited secrets:
+
+```ts
+// examples/sandbox.ts
+import { err, ok, type ForgeError, type Result } from 'forge-core';
+import { createLocalRunner } from 'forge-core/sandbox';
+
+/** Runs a command with no shell, an empty environment, a timeout and capped output. */
+export async function runNodeVersion(cwd: string): Promise<Result<string, ForgeError>> {
+  const runner = createLocalRunner();
+  const run = await runner.run(process.execPath, ['--version'], { cwd, timeoutMs: 10_000 });
+  if (!run.ok) return err(run.error);
+  return ok(run.value.stdout.trim());
+}
+```
+
 ## Development
 
 Requires Node 22.18 or newer. No build step is needed for development: Node runs the TypeScript sources directly.
@@ -13,7 +132,12 @@ Requires Node 22.18 or newer. No build step is needed for development: Node runs
 ```sh
 npm install
 npm run check   # type-check + tests
+npm run build   # emit dist/ (JavaScript and type declarations) for publishing
 ```
+
+Inside this repo, `forge-core` and its subpaths resolve to `src/` through the `forge-core-source` export condition: the tests run with `node --conditions=forge-core-source` and `tsconfig.json` sets it in `customConditions`. Consumers without that condition get `dist/`.
+
+Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## How this project is built
 
