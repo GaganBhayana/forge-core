@@ -18,10 +18,14 @@ If the npm registry is unreachable (offline agent sessions), use the global tool
 
 ```sh
 mkdir -p node_modules/@types
-[ -e node_modules/@types/node ] || ln -s "$(npm root -g 2>/dev/null)/@types/node" node_modules/@types/node 2>/dev/null \
-  || ln -s /opt/npm-tools/node_modules/@types/node node_modules/@types/node
-tsc -p tsconfig.json && node --test "src/**/*.test.ts"
+for d in "$(npm root -g 2>/dev/null)/@types/node" /opt/npm-tools/node_modules/@types/node; do
+  [ -e node_modules/@types/node ] || { [ -e "$d" ] && ln -s "$d" node_modules/@types/node; }
+done
+tsc -p tsconfig.json && node --conditions=forge-core-source --test "src/**/*.test.ts" "examples/**/*.test.ts"
+tsc -p tsconfig.build.json && rm -rf dist   # when the build or package exports change
 ```
+
+The `forge-core-source` condition makes `import 'forge-core/...'` (used by `examples/`) resolve to `src/` instead of the built `dist/`.
 
 Never commit `node_modules/`.
 

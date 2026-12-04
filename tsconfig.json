@@ -6,6 +6,9 @@
     ],
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
+    "customConditions": [
+      "forge-core-source"
+    ],
     "strict": true,
     "noUncheckedIndexedAccess": true,
     "noImplicitOverride": true,

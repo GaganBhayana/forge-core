@@ -1,12 +1,17 @@
-/** forge-core: shared engine for trustworthy AI-era developer tools. */
-export const VERSION = '0.0.0';
+/**
+ * forge-core: shared engine for trustworthy AI-era developer tools.
+ *
+ * The root entry exports the utilities (`ok`, `err`, `ForgeError`, `createLogger`,
+ * `retry`, ...) directly and every other module as a namespace (`github`, `evidence`,
+ * `llm`, `sandbox`, `schema`, `http`). Each module is also its own entry point,
+ * for example `forge-core/github`, so a product can import only what it uses.
+ */
 
-export * from './util/result.ts';
-export * from './util/errors.ts';
-export * from './util/redact.ts';
-export * from './util/log.ts';
-export * from './util/clock.ts';
-export * from './util/retry.ts';
+/** The package version. Kept equal to `version` in `package.json` by a test. */
+export const VERSION = '0.1.0';
+
+export * from './util/index.ts';
+export * as util from './util/index.ts';
 export * as schema from './schema/index.ts';
 export * as evidence from './evidence/index.ts';
 export * as github from './github/index.ts';
