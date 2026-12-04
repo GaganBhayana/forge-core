@@ -79,4 +79,5 @@ test('sandbox example runs node with an empty environment', async () => {
 test('sandbox example reports a missing working directory as an error', async () => {
   const run = await runNodeVersion('/nonexistent/forge-core-example');
   assert.equal(run.ok, false);
+  assert.equal(!run.ok && run.error.code, 'NOT_FOUND');
 });
