@@ -1,9 +1,43 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { VERSION } from './index.ts';
 
 test('exports a semver version string', () => {
   assert.match(VERSION, /^\d+\.\d+\.\d+$/);
+});
+
+test('VERSION matches package.json', async () => {
+  const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')) as { version: string };
+  assert.equal(VERSION, pkg.version);
+});
+
+test('exposes the utilities at the root and as the util namespace', async () => {
+  const forge = await import('./index.ts');
+  assert.equal(typeof forge.ok, 'function');
+  assert.equal(typeof forge.ForgeError, 'function');
+  assert.equal(forge.util.createLogger, forge.createLogger);
+  assert.equal(forge.util.retry, forge.retry);
+});
+
+test('every subpath export resolves to the same module as its namespace', async () => {
+  const forge = await import('./index.ts');
+  const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')) as {
+    exports: Record<string, unknown>;
+  };
+  const names = ['github', 'evidence', 'llm', 'sandbox', 'schema', 'util', 'http'] as const;
+  assert.deepEqual(
+    Object.keys(pkg.exports).filter((key) => key !== '.' && key !== './package.json').sort(),
+    names.map((name) => `./${name}`).sort(),
+  );
+  assert.equal(await import('forge-core'), forge);
+  for (const name of names) {
+    const entry: unknown = await import(`forge-core/${name}`);
+    assert.deepEqual(Object.keys(entry as object).sort(), Object.keys(forge[name]).sort(), name);
+    for (const [key, value] of Object.entries(forge[name])) {
+      assert.equal((entry as Record<string, unknown>)[key], value, `${name}.${key}`);
+    }
+  }
 });
 
 test('exposes the github namespace', async () => {
