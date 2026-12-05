@@ -125,6 +125,14 @@ test('accepts a key with escaped newlines and surrounding whitespace, as pasted 
   assert.equal(verifies(value(jwt({ privateKey: crlf })).token, rsa.publicKey), true);
 });
 
+test('accepts a CRLF key with escaped line breaks, as JSON-escaped into a secret store', () => {
+  const escaped = PKCS1.trim().replaceAll('\n', '\\r\\n');
+  assert.ok(escaped.includes('\\r\\n') && !escaped.includes('\n'));
+  assert.equal(verifies(value(jwt({ privateKey: escaped })).token, rsa.publicKey), true);
+  const encrypted = rsa.privateKey.export({ type: 'pkcs1', format: 'pem', cipher: 'aes-256-cbc', passphrase: 'secret' }).toString();
+  assert.equal(reasonOf(jwt({ privateKey: encrypted.trim().replaceAll('\n', '\\r\\n') })), 'key-encrypted');
+});
+
 test('rejects App IDs that are not positive integers or plain Client IDs', () => {
   const numbers = [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53];
   // Env vars are strings, so digit strings must meet the same rule as numbers.

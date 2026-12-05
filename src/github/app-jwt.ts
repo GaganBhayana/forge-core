@@ -56,7 +56,7 @@ const HEADER = base64url(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
  * Parses and checks a GitHub App private key once, so it can be reused.
  *
  * Accepts PKCS#1 or PKCS#8 PEM. A key pasted into an environment variable
- * with literal `\n` sequences instead of line breaks is accepted too. Returns
+ * with literal `\n` (or `\r\n`) sequences instead of line breaks is accepted too. Returns
  * `INVALID_INPUT` with `details.reason` `key-format` (not a private key PEM),
  * `key-encrypted` (needs a passphrase), `key-type` (not RSA) or `key-size`
  * (under 2048 bits). Messages never include the key.
@@ -135,10 +135,10 @@ function checkKey(key: KeyObject): Result<KeyObject, ForgeError> {
   return ok(key);
 }
 
-/** Trims the PEM and turns literal `\n` escapes into line breaks when it has none. */
+/** Trims the PEM and turns literal `\r\n` or `\n` escapes into line breaks when it has none. */
 function normalisePem(pem: string): string {
   const text = pem.trim();
-  return text.includes('\n') ? text : text.replaceAll('\\n', '\n');
+  return text.includes('\n') ? text : text.replaceAll('\\r\\n', '\n').replaceAll('\\n', '\n');
 }
 
 function base64url(text: string): string {
