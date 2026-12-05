@@ -2,6 +2,12 @@
 
 All notable changes to forge-core are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [semantic versioning](https://semver.org/) (before 1.0, minor versions may break the API).
 
+## [Unreleased]
+
+### Added
+
+- `github`: `createAppJwt` signs RS256 GitHub App JWTs with `node:crypto` (`iat` 60 s back, `exp` 9 minutes ahead, `iss` the App ID or Client ID), and `loadAppPrivateKey` parses a PKCS#1 or PKCS#8 PEM once and rejects encrypted, non-RSA and sub-2048-bit keys.
+
 ## [0.1.0] - unreleased
 
 First release: the M1 foundations shared by proof, bumpfix, flakehound, tooltrust and harnessci. Tagged by the weekly release session.

@@ -98,7 +98,7 @@ Status values: `todo`, `review (PR #n)`, `done (PR #n)`, `blocked: <reason>`. Si
 ## M2 GitHub App kit (target 15 Jan 2027)
 
 ### FC-014 GitHub App JWT
-- Status: todo
+- Status: done (PR #14)
 - Size: S
 - Depends on: FC-013
 - Goal: create RS256 JWTs for an App ID and PEM key with `node:crypto` (iat backdated 60 s, exp 9 min).
