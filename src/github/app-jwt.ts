@@ -20,7 +20,8 @@ export interface AppJwtOptions {
   /**
    * Sent as the `iss` claim: the numeric App ID, or the App's Client ID
    * (for example `Iv23li...`), which GitHub also accepts. A number stays a
-   * number in the token and a string stays a string.
+   * number in the token and a string stays a string. A string of digits must
+   * be a positive integer without leading zeros, like a numeric App ID.
    */
   readonly appId: number | string;
   /**
@@ -43,7 +44,10 @@ export interface AppJwt {
   readonly expiresAt: number;
 }
 
-const CLIENT_ID = /^[A-Za-z0-9._-]{1,100}$/;
+/** GitHub Client IDs start with a letter (`Iv1.`, `Iv23li`); no leading `-` or `.`. */
+const CLIENT_ID = /^[A-Za-z][A-Za-z0-9._-]{0,99}$/;
+/** A numeric App ID given as a string, as it comes from an environment variable. */
+const NUMERIC_ID = /^[1-9][0-9]*$/;
 /** PKCS#8 `ENCRYPTED PRIVATE KEY` or a PKCS#1 key with an OpenSSL `Proc-Type: 4,ENCRYPTED` header. */
 const ENCRYPTED_PEM = /-----BEGIN ENCRYPTED PRIVATE KEY-----|^Proc-Type:[ \t]*4,[ \t]*ENCRYPTED/m;
 const HEADER = base64url(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
@@ -81,9 +85,10 @@ export function loadAppPrivateKey(pem: string): Result<KeyObject, ForgeError> {
  * `iat` is the current second minus {@link APP_JWT_BACKDATE_SECONDS} and
  * `exp` the current second plus {@link APP_JWT_LIFETIME_SECONDS}, so the
  * token is valid for 10 minutes and tolerates a minute of clock drift.
- * Returns `INVALID_INPUT` with `details.reason` `app-id` for an App ID that
- * is not a positive integer or a plain Client ID, or one of the key reasons
- * from {@link loadAppPrivateKey}. Throws a `RangeError` if the clock returns
+ * Returns `INVALID_INPUT` with `details.reason` `app-id` for an App ID
+ * (number or digit string) that is not a positive integer or a Client ID
+ * that does not start with a letter, or one of the key reasons from
+ * {@link loadAppPrivateKey}. Throws a `RangeError` if the clock returns
  * a non-finite time, since that is a setup bug.
  */
 export function createAppJwt(options: AppJwtOptions): Result<AppJwt, ForgeError> {
@@ -108,8 +113,14 @@ function checkAppId(appId: unknown): Result<number | string, ForgeError> {
     if (Number.isSafeInteger(appId) && appId > 0) return ok(appId);
     return failure('app-id', 'App ID must be a positive integer.');
   }
-  if (typeof appId === 'string' && CLIENT_ID.test(appId)) return ok(appId);
-  return failure('app-id', 'App ID must be a positive integer or a Client ID of letters, digits, ".", "_" and "-".');
+  if (typeof appId === 'string') {
+    if (NUMERIC_ID.test(appId) && Number.isSafeInteger(Number(appId))) return ok(appId);
+    if (CLIENT_ID.test(appId)) return ok(appId);
+  }
+  return failure(
+    'app-id',
+    'App ID must be a positive integer, or a Client ID that starts with a letter and holds only letters, digits, ".", "_" and "-".',
+  );
 }
 
 function checkKey(key: KeyObject): Result<KeyObject, ForgeError> {

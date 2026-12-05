@@ -95,6 +95,8 @@ test('keeps a Client ID or numeric string as a string iss', () => {
   assert.equal(decode(value(jwt({ appId: 'Iv23liAbCdEf123456' })).token).payload['iss'], 'Iv23liAbCdEf123456');
   assert.equal(decode(value(jwt({ appId: 'Iv1.8a61f9b3a7aba766' })).token).payload['iss'], 'Iv1.8a61f9b3a7aba766');
   assert.equal(decode(value(jwt({ appId: '12345' })).token).payload['iss'], '12345');
+  assert.equal(decode(value(jwt({ appId: String(Number.MAX_SAFE_INTEGER) })).token).payload['iss'], String(Number.MAX_SAFE_INTEGER));
+  assert.equal(decode(value(jwt({ appId: 'x'.repeat(100) })).token).payload['iss'], 'x'.repeat(100));
 });
 
 test('uses the system clock by default', () => {
@@ -124,7 +126,11 @@ test('accepts a key with escaped newlines and surrounding whitespace, as pasted 
 });
 
 test('rejects App IDs that are not positive integers or plain Client IDs', () => {
-  for (const appId of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53, '', 'has space', 'a/b', 'x'.repeat(101), 'Iv1\n.x']) {
+  const numbers = [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53];
+  // Env vars are strings, so digit strings must meet the same rule as numbers.
+  const digitStrings = ['0', '-1', '-5', '007', '+1', '1.5', String(2 ** 53)];
+  const notClientIds = ['', 'has space', 'a/b', 'x'.repeat(101), 'Iv1\n.x', '-', '.', '...', '_', '-Iv1', '.Iv1'];
+  for (const appId of [...numbers, ...digitStrings, ...notClientIds]) {
     assert.equal(reasonOf(jwt({ appId })), 'app-id', String(appId));
   }
   assert.equal(reasonOf(jwt({ appId: null as unknown as number })), 'app-id');
