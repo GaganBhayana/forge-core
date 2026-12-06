@@ -13,9 +13,9 @@ All notable changes to forge-core are listed here. The format follows [Keep a Ch
 
 - `github`: `createGitHubRest` no longer retries when the token source rejects with a `ForgeError`, since the source has its own retry policy; other exceptions from a token source are still retried.
 
-## [0.1.0] - unreleased
+## [0.1.0] - 2026-12-06
 
-First release: the M1 foundations shared by proof, bumpfix, flakehound, tooltrust and harnessci. Tagged by the weekly release session.
+First release: the M1 foundations shared by proof, bumpfix, flakehound, tooltrust and harnessci. Tagged at the merge of #13.
 
 ### Added
 
@@ -28,3 +28,5 @@ First release: the M1 foundations shared by proof, bumpfix, flakehound, tooltrus
 - `sandbox`: the `Runner` interface and a local process runner with no shell, an empty environment by default, timeouts that kill the process group, and output caps.
 - Package entry points `forge-core`, `forge-core/util`, `/schema`, `/evidence`, `/github`, `/http`, `/llm` and `/sandbox`, built to `dist/` with type declarations by `npm run build` (run on `prepare`).
 - Runnable README examples in `examples/`, checked by a test.
+
+[0.1.0]: https://github.com/GaganBhayana/forge-core/releases/tag/v0.1.0
