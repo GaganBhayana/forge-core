@@ -44,10 +44,16 @@ export interface InstallationTokenCache {
   /**
    * Returns a token for the installation: the cached one while it has more than
    * `refreshBeforeMs` left, otherwise a new one. Concurrent calls for the same
-   * installation share one request. Failures are returned, never cached.
+   * installation share one request. Failures are returned, never cached. If a
+   * refresh fails with a retryable error (5xx, timeout, rate limit) after its
+   * retries, the cached token is returned while it has not expired.
    */
   get(installationId: number): Promise<Result<InstallationToken, ForgeError>>;
-  /** A token source for `createGitHubRest` that reads through this cache. It rejects with the `ForgeError` on failure. */
+  /**
+   * A token source for `createGitHubRest` that reads through this cache. It
+   * rejects with the `ForgeError` on failure; the REST client returns that error
+   * without retrying, since the cache has already retried.
+   */
   tokenSource(installationId: number): TokenSource;
   /** Drops the cached token, for example after GitHub rejects it or the installation changes. */
   invalidate(installationId: number): void;
@@ -141,7 +147,14 @@ export function createInstallationTokenCache(
       try {
         const result = await fetchToken(installationId);
         // An invalidate() during the request drops or replaces this flight; then the result is not cached.
-        if (result.ok && inflight.get(installationId)?.id === id) store(installationId, result.value);
+        if (inflight.get(installationId)?.id !== id) return result;
+        if (result.ok) {
+          store(installationId, result.value);
+          return result;
+        }
+        // A refresh that failed for a passing reason keeps a token that has not expired yet in use.
+        const current = cache.get(installationId);
+        if (result.error.retryable && current !== undefined && clock.now() < current.expiresAt) return ok(current);
         return result;
       } finally {
         if (inflight.get(installationId)?.id === id) inflight.delete(installationId);

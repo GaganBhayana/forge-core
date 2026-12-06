@@ -7,7 +7,11 @@ All notable changes to forge-core are listed here. The format follows [Keep a Ch
 ### Added
 
 - `github`: `createAppJwt` signs RS256 GitHub App JWTs with `node:crypto` (`iat` 60 s back, `exp` 9 minutes ahead, `iss` the App ID or Client ID), and `loadAppPrivateKey` parses a PKCS#1 or PKCS#8 PEM once and rejects encrypted, non-RSA and sub-2048-bit keys.
-- `github`: `createInstallationTokenCache` exchanges App JWTs for installation tokens, reuses each token until 5 minutes before it expires, shares one request between concurrent callers, and plugs into `createGitHubRest` through `tokenSource(installationId)`.
+- `github`: `createInstallationTokenCache` exchanges App JWTs for installation tokens, reuses each token until 5 minutes before it expires, shares one request between concurrent callers, and plugs into `createGitHubRest` through `tokenSource(installationId)`. A refresh that keeps failing with a 5xx, timeout or rate limit falls back to the cached token while it has not expired.
+
+### Changed
+
+- `github`: `createGitHubRest` no longer retries when the token source rejects with a `ForgeError`, since the source has its own retry policy; other exceptions from a token source are still retried.
 
 ## [0.1.0] - unreleased
 

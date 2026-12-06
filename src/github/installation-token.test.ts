@@ -143,6 +143,49 @@ describe('createInstallationTokenCache caching', () => {
   });
 });
 
+describe('createInstallationTokenCache refresh failures', () => {
+  const REFRESH_AT = START + HOUR - INSTALLATION_TOKEN_REFRESH_MS;
+
+  it('keeps using a token that has not expired when the refresh keeps failing with a 5xx', async () => {
+    const { http, clock, cache } = setup([
+      jsonResponse(201, tokenBody('ghs_old')),
+      jsonResponse(502, {}),
+      jsonResponse(502, {}),
+      jsonResponse(502, {}),
+      jsonResponse(201, tokenBody('ghs_new', START + 2 * HOUR)),
+    ]);
+    assert.equal(value(await cache.get(7)).token, 'ghs_old');
+    clock.advance(REFRESH_AT - clock.now());
+    assert.equal(value(await cache.get(7)).token, 'ghs_old');
+    assert.equal(http.requests.length, 4);
+    // The next call tries again rather than trusting the old token for its remaining minutes.
+    assert.equal(value(await cache.get(7)).token, 'ghs_new');
+    assert.equal(http.requests.length, 5);
+  });
+
+  it('returns the failure once the cached token has expired', async () => {
+    const { clock, cache } = setup([jsonResponse(201, tokenBody('ghs_old')), jsonResponse(503, {})], { maxAttempts: 1 });
+    assert.equal(value(await cache.get(7)).token, 'ghs_old');
+    clock.advance(START + HOUR - clock.now());
+    assert.equal(failure(await cache.get(7)).code, 'UPSTREAM');
+  });
+
+  it('returns a non-retryable failure even while the cached token is valid', async () => {
+    const { clock, cache } = setup([jsonResponse(201, tokenBody('ghs_old')), jsonResponse(404, { message: 'Not Found' })]);
+    assert.equal(value(await cache.get(7)).token, 'ghs_old');
+    clock.advance(REFRESH_AT - clock.now());
+    assert.equal(failure(await cache.get(7)).code, 'NOT_FOUND');
+  });
+
+  it('does not fall back to a token dropped by invalidate', async () => {
+    const { clock, cache } = setup([jsonResponse(201, tokenBody('ghs_old')), jsonResponse(500, {})], { maxAttempts: 1 });
+    assert.equal(value(await cache.get(7)).token, 'ghs_old');
+    clock.advance(REFRESH_AT - clock.now());
+    cache.invalidate(7);
+    assert.equal(failure(await cache.get(7)).code, 'UPSTREAM');
+  });
+});
+
 describe('createInstallationTokenCache single flight', () => {
   it('shares one request between concurrent callers', async () => {
     const reply = deferred();
@@ -275,6 +318,21 @@ describe('InstallationTokenCache.tokenSource', () => {
     assert.ok((await rest.listIssueComments({ owner: 'octo', repo: 'demo' }, 1)).ok);
     assert.ok((await rest.listIssueComments({ owner: 'octo', repo: 'demo' }, 1)).ok);
     assert.deepEqual(api.requests.map((r) => r.headers?.['authorization']), ['Bearer ghs_rest', 'Bearer ghs_rest']);
+  });
+
+  it('does not multiply token requests by the REST client retries', async () => {
+    const { http, cache } = setup(() => jsonResponse(502, {}));
+    const rest = createGitHubRest({ http: new FakeHttpClient([]), token: cache.tokenSource(7), clock: new FakeClock({ autoAdvance: true }) });
+    assert.equal(failure(await rest.getPullRequest({ owner: 'octo', repo: 'demo' }, 1)).code, 'UPSTREAM');
+    assert.equal(http.requests.length, 3);
+
+    const limited = setup(() => jsonResponse(429, { message: 'slow down' }, { 'retry-after': '50' }));
+    const clock = new FakeClock({ autoAdvance: true });
+    const poster = createGitHubRest({ http: new FakeHttpClient([]), token: limited.cache.tokenSource(7), clock });
+    assert.equal(failure(await poster.createIssueComment({ owner: 'octo', repo: 'demo' }, 1, 'hi')).code, 'RATE_LIMITED');
+    assert.equal(limited.http.requests.length, 3);
+    assert.deepEqual(limited.clock.sleeps, [50_000, 50_000]);
+    assert.deepEqual(clock.sleeps, []);
   });
 
   it('turns a token failure into the REST call result', async () => {
