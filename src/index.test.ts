@@ -60,6 +60,12 @@ test('exposes App JWT signing in the github namespace', async () => {
   assert.equal(forge.github.APP_JWT_LIFETIME_SECONDS, 540);
 });
 
+test('exposes the installation token cache in the github namespace', async () => {
+  const forge = await import('./index.ts');
+  assert.equal(typeof forge.github.createInstallationTokenCache, 'function');
+  assert.equal(forge.github.INSTALLATION_TOKEN_REFRESH_MS, 300_000);
+});
+
 test('exposes the REST client and the http namespace', async () => {
   const forge = await import('./index.ts');
   assert.equal(typeof forge.github.createGitHubRest, 'function');
