@@ -145,3 +145,47 @@ Status values: `todo`, `review (PR #n)`, `done (PR #n)`, `blocked: <reason>`. Si
 - Depends on: FC-017, FC-019
 - Goal: `examples/hello-app/` that comments "hello" with a sticky comment on new PRs; docs page on running it locally with a smee-style proxy.
 - Acceptance: example type-checks and its handler has a test.
+
+## M3 Model layer (target 31 Jan 2027)
+
+### FC-021 Model price table
+- Status: todo
+- Size: S
+- Depends on: FC-011
+- Goal: `src/llm/pricing.ts` with a dated table of `Pricing` per provider and model (`asOf` date and a source link per entry), `priceFor(provider, model, overrides?)` returning `Result<Pricing, ForgeError>` (`NOT_FOUND` for an unknown model), and caller overrides that win over the table so stale prices never block a run.
+- Acceptance: tests for a known model, an unknown model, an override and that every table entry has positive prices and an `asOf` date.
+
+### FC-022 Anthropic Messages adapter
+- Status: todo
+- Size: M
+- Depends on: FC-009, FC-021
+- Goal: `src/llm/anthropic.ts`: `createAnthropicProvider({ http, apiKey, model, baseUrl?, pricing? })` implementing `LlmProvider` over `HttpClient` with `POST /v1/messages`, the `x-api-key` and `anthropic-version` headers, `system`, `messages` and `max_tokens` mapped from the request, text blocks joined, usage and cost filled from the response and `priceFor`. Maps 400 to `INVALID_INPUT`, 401/403 to `UNAUTHORIZED`, 429 to `RATE_LIMITED` with the `retry-after` hint, 529 and 5xx to `UPSTREAM`. The key never appears in errors or logs.
+- Acceptance: tests against the fake HTTP client with recorded response fixtures in `test/fixtures/llm/` for success, each error class, a response with no text block and that the key is absent from every error message.
+
+### FC-023 OpenAI-compatible chat completions adapter
+- Status: todo
+- Size: M
+- Depends on: FC-009, FC-021
+- Goal: `src/llm/openai-compatible.ts`: `createOpenAiCompatibleProvider({ http, apiKey, model, baseUrl, pricing? })` over `POST {baseUrl}/chat/completions` with a bearer token, the system prompt sent as the first message, `response_format: { type: 'json_object' }` when `json` is set, usage and cost from the response, and the same error mapping as FC-022. `baseUrl` must be `https:` (or `http://localhost` for tests).
+- Acceptance: fixture tests for success, JSON mode, an empty `choices` array, each error class, a rejected non-https base URL and that the key is absent from every error message.
+
+### FC-024 Structured JSON output with validation and repair
+- Status: todo
+- Size: M
+- Depends on: FC-004, FC-011
+- Goal: `src/llm/json.ts`: `completeJson(provider, request, schema, { maxRepairs = 1 })` sets `json`, extracts the JSON value (a bare value or one fenced code block), parses it and validates it with `parse(schema, …)`. On failure it sends a repair turn quoting the schema issues and the bad output through `asUntrustedData`, up to `maxRepairs` times, and returns `INVALID_INPUT` with the last issues if it never validates. Usage and cost of every attempt are summed in the result.
+- Acceptance: tests with the fake provider for valid first try, fenced output, a repair that succeeds, repairs exhausted, non-JSON output and that the repair turn wraps the model's text as untrusted data.
+
+### FC-025 Response cache keyed by request hash
+- Status: todo
+- Size: S
+- Depends on: FC-003, FC-011
+- Goal: `src/llm/cache.ts`: `withCache(provider, { maxEntries, ttlMs, clock })` wrapping an `LlmProvider`. The key is a SHA-256 of a canonical JSON of the provider name, system, messages, `maxTokens` and `json`. LRU eviction, TTL from the `Clock`, errors never cached, and a cache hit reports `costUsd: 0` so it does not count against a budget when the cache sits inside `withBudget`.
+- Acceptance: tests for hit, miss, TTL expiry with the fake clock, LRU eviction, errors not cached and that key order in the request does not change the hash.
+
+### FC-026 Provider setup from config, docs and v0.3.0 notes
+- Status: todo
+- Size: S
+- Depends on: FC-022, FC-023, FC-024, FC-025
+- Goal: `createProvider(config, { http, clock })` that validates `{ provider: 'anthropic' | 'openai-compatible', model, apiKeyEnv, baseUrl?, budget?, cache? }` with the schema module, reads the key from the named environment variable, and composes adapter, cache and budget in the documented order. README section on choosing and wiring a provider; CHANGELOG entries for M3.
+- Acceptance: tests for each provider, a missing key variable (error names the variable, never a value) and an invalid config; README example is run by the examples test.
