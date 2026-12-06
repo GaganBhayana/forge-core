@@ -105,7 +105,7 @@ Status values: `todo`, `review (PR #n)`, `done (PR #n)`, `blocked: <reason>`. Si
 - Acceptance: tests verify the signature with the public key and the claims.
 
 ### FC-015 Installation token cache
-- Status: review (PR #15)
+- Status: done (PR #15)
 - Size: S
 - Depends on: FC-014, FC-009
 - Goal: fetch installation tokens, cache until 5 minutes before expiry, single-flight concurrent requests.
