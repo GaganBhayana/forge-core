@@ -14,7 +14,7 @@ import {
 } from '../schema/schema.ts';
 import { systemClock, type Clock } from '../util/clock.ts';
 import { ForgeError } from '../util/errors.ts';
-import { err, ok, type Result } from '../util/result.ts';
+import { err, ok, type Err, type Ok, type Result } from '../util/result.ts';
 import { retry, type BackoffOptions } from '../util/retry.ts';
 
 const int = () => number({ int: true });
@@ -132,7 +132,8 @@ const SECONDARY_LIMIT_WAIT_MS = 60_000;
  * `NOT_FOUND`, 429 and rate-limited 403s to `RATE_LIMITED` (with `retryAfterMs`
  * from `retry-after` or `x-ratelimit-reset`), other 4xx to `INVALID_INPUT`, and
  * 5xx, transport and malformed responses to `UPSTREAM`. A token source that
- * rejects gives its `ForgeError`, or `UPSTREAM` for any other exception. Reads and updates retry
+ * rejects with a `ForgeError` gives that error without a retry (the source has
+ * its own retry policy); any other exception is a retryable `UPSTREAM`. Reads and updates retry
  * every retryable error; `POST`s retry only `RATE_LIMITED`, which GitHub rejects
  * before acting, so a comment is never posted twice. Pagination links that point
  * at another origin are refused so the token cannot leak.
@@ -159,10 +160,16 @@ export function createGitHubRest(options: GitHubRestOptions): GitHubRest {
 
   async function send(method: HttpMethod, url: string, body?: unknown): Promise<Result<HttpResponse, ForgeError>> {
     const where = describeTarget({ method, url });
+    // A ForgeError the token source rejected with is final: the source has its own retry
+    // policy (the installation-token cache retries), and retrying it here would multiply that.
+    let sourceFailure: ForgeError | undefined;
     return retry(
       async () => {
         const token = await readToken(tokenSource, where);
-        if (!token.ok) return token;
+        if (!token.ok) {
+          if (token.final === true) sourceFailure = token.error;
+          return token;
+        }
         const headers: Record<string, string> = {
           accept: 'application/vnd.github+json',
           authorization: `Bearer ${token.value}`,
@@ -182,7 +189,11 @@ export function createGitHubRest(options: GitHubRestOptions): GitHubRest {
           ? ok(response)
           : err(errorFromResponse(response, where, clock.now()));
       },
-      { ...retryOptions, shouldRetry: (error) => (method === 'POST' ? error.code === 'RATE_LIMITED' : error.retryable) },
+      {
+        ...retryOptions,
+        shouldRetry: (error) =>
+          error !== sourceFailure && (method === 'POST' ? error.code === 'RATE_LIMITED' : error.retryable),
+      },
     );
   }
 
@@ -318,10 +329,14 @@ function resolveUrl(target: string, from: string): string | undefined {
 /**
  * Calls the token source. A rejection is an expected failure (for example the
  * installation-token endpoint is down), so it becomes a `Result`: a `ForgeError`
- * keeps its code, anything else is `UPSTREAM`. The cause is kept for logs but the
+ * keeps its code and is marked `final` (not to be retried, as the source made
+ * that decision), anything else is `UPSTREAM`. The cause is kept for logs but the
  * message never repeats it, in case it echoes a credential.
  */
-async function readToken(source: TokenSource, where: string): Promise<Result<string, ForgeError>> {
+async function readToken(
+  source: TokenSource,
+  where: string,
+): Promise<Ok<string> | (Err<ForgeError> & { readonly final?: true })> {
   try {
     const token = await source();
     if (typeof token !== 'string' || token === '') {
@@ -329,7 +344,7 @@ async function readToken(source: TokenSource, where: string): Promise<Result<str
     }
     return ok(token);
   } catch (cause) {
-    if (cause instanceof ForgeError) return err(cause);
+    if (cause instanceof ForgeError) return { ...err(cause), final: true };
     return err(new ForgeError('UPSTREAM', `${where}: could not get a token`, { cause }));
   }
 }

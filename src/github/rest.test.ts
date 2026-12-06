@@ -271,6 +271,22 @@ describe('createGitHubRest failures and retries', () => {
     assert.equal(http.requests[0]?.headers?.['authorization'], 'Bearer ghs_ok');
   });
 
+  it('does not retry a ForgeError from the token source, which has its own retries', async () => {
+    let calls = 0;
+    const { http, gh } = setup([], {
+      token: async () => {
+        calls++;
+        throw new ForgeError('UPSTREAM', 'token endpoint returned 502');
+      },
+    });
+    const result = await gh.getPullRequest(REF, 7);
+    assert.ok(!result.ok);
+    assert.equal(result.error.code, 'UPSTREAM');
+    assert.equal(result.error.message, 'token endpoint returned 502');
+    assert.equal(calls, 1);
+    assert.equal(http.requests.length, 0);
+  });
+
   it('does not retry a redirect, such as the 301 for a renamed repository', async () => {
     const moved = jsonResponse(301, { message: 'Moved Permanently' }, { location: 'https://api.github.com/repositories/1/pulls/7?token=secret' });
     const { http, gh } = setup([moved]);

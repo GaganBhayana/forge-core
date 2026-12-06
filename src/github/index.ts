@@ -1,7 +1,8 @@
-/** GitHub integration: webhook verification, event parsing, delivery dedup, REST basics, sticky comments and App JWTs. */
+/** GitHub integration: webhook verification, event parsing, delivery dedup, REST basics, sticky comments, App JWTs and installation tokens. */
 export * from './webhook.ts';
 export * from './events.ts';
 export * from './dedup.ts';
 export * from './rest.ts';
 export * from './sticky.ts';
 export * from './app-jwt.ts';
+export * from './installation-token.ts';
