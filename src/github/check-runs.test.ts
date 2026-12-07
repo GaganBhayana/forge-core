@@ -133,6 +133,17 @@ describe('updateCheckRun', () => {
     assert.deepEqual(http.requests.map((r) => `${r.method} ${r.url}`), [`PATCH ${RUNS}/42`, `PATCH ${RUNS}/42`]);
   });
 
+  it('reports the run id and annotations sent when a later update batch fails, without retrying it', async () => {
+    const { http, gh } = setup([jsonResponse(200, run), jsonResponse(504, { message: 'timeout' })]);
+    const result = await gh.updateCheckRun(REF, 42, { output: output(75) });
+    assert.ok(!result.ok);
+    assert.equal(result.error.code, 'UPSTREAM');
+    assert.equal(result.error.details['checkRunId'], 42);
+    assert.equal(result.error.details['annotationsSent'], 50, 'the first PATCH carried 50');
+    assert.equal(http.requests.length, 2);
+    assert.deepEqual(http.requests.map((r) => r.method), ['PATCH', 'PATCH']);
+  });
+
   it('rejects a bad check run id', async () => {
     const { gh } = setup([]);
     const result = await gh.updateCheckRun(REF, 0, { status: 'queued' });
@@ -152,8 +163,13 @@ describe('checkRunPayloads validation', () => {
     ['action_required without url', { conclusion: 'action_required' }, /detailsUrl/],
     ['blank title', { output: { title: '', summary: 's' } }, /title/],
     ['empty summary', { output: { title: 't', summary: '' } }, /summary/],
-    ['long summary', { output: { title: 't', summary: long } }, /summary is over 65535/],
-    ['long text', { output: { title: 't', summary: 's', text: long } }, /text is over 65535/],
+    ['completedAt without conclusion', { status: 'in_progress', conclusion: undefined, completedAt: '2026-12-07T00:00:00Z' }, /completedAt needs a conclusion/],
+    ['long summary', { output: { title: 't', summary: long } }, /summary is over 65535 bytes/],
+    ['long text', { output: { title: 't', summary: 's', text: long } }, /text must be at most 65535 bytes/],
+    ['summary over the limit in UTF-8 bytes', { output: { title: 't', summary: '検'.repeat(21_846) } }, /summary is over 65535 bytes/],
+    ['text over the limit in UTF-8 bytes', { output: { title: 't', summary: 's', text: '😀'.repeat(16_384) } }, /text must be at most 65535 bytes/],
+    ['message over the limit in UTF-8 bytes', { output: { title: 't', summary: 's', annotations: [{ ...note(0), message: 'é'.repeat(32_768) }] } }, /message of at most 65535 bytes/],
+    ['raw details over the limit in UTF-8 bytes', { output: { title: 't', summary: 's', annotations: [{ ...note(0), rawDetails: '検'.repeat(21_846) }] } }, /rawDetails over 65535 bytes/],
     ['annotation without path', { output: { title: 't', summary: 's', annotations: [{ ...note(0), path: '' }] } }, /annotation 0 needs a path/],
     ['reversed lines', { output: { title: 't', summary: 's', annotations: [note(0), { ...note(1), startLine: 5, endLine: 4 }] } }, /annotation 1 .*startLine <= endLine/],
     ['columns over many lines', { output: { title: 't', summary: 's', annotations: [{ ...note(0), endLine: 3, startColumn: 1 }] } }, /one line/],
@@ -177,8 +193,15 @@ describe('checkRunPayloads validation', () => {
     assert.deepEqual(result.value, { first: { name: 'proof', head_sha: SHA.toUpperCase(), conclusion: 'success' }, more: [] });
   });
 
-  it('accepts output at exactly the length limit', () => {
+  it('accepts output at exactly the byte limit', () => {
     const max = 'x'.repeat(65_535);
     assert.ok(checkRunPayloads({ ...input(0), output: { title: 't', summary: max, text: max } }).ok);
+    const cjk = '検'.repeat(21_845); // 65,535 bytes
+    const note0 = { ...note(0), message: cjk, rawDetails: cjk };
+    assert.ok(checkRunPayloads({ ...input(0), output: { title: 't', summary: cjk, text: cjk, annotations: [note0] } }).ok);
+  });
+
+  it('accepts completedAt with a conclusion', () => {
+    assert.ok(checkRunPayloads({ conclusion: 'success', completedAt: '2026-12-07T00:00:00Z' }).ok);
   });
 });

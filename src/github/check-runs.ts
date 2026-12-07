@@ -3,8 +3,12 @@ import { err, ok, type Result } from '../util/result.ts';
 
 /** GitHub accepts at most this many annotations per create or update request. */
 export const MAX_ANNOTATIONS_PER_REQUEST = 50;
-/** GitHub's limit, in characters, for a check run summary, text, annotation message or raw details. */
-export const MAX_CHECK_OUTPUT_LENGTH = 65_535;
+/**
+ * GitHub's limit for a check run summary, text, annotation message or raw details, counted
+ * in UTF-8 bytes. The docs give 65,535 characters for summary and text and 64 KB for
+ * annotations, and the summary has been seen enforced in bytes, so bytes fit every reading.
+ */
+export const MAX_CHECK_OUTPUT_BYTES = 65_535;
 
 /** A check run's lifecycle state. */
 export type CheckRunStatus = 'queued' | 'in_progress' | 'completed';
@@ -32,7 +36,10 @@ export interface CheckRunOutput {
   readonly annotations?: readonly CheckRunAnnotation[];
 }
 
-/** Fields shared by creating and updating a check run. A `conclusion` needs `status` `completed` or unset. */
+/**
+ * Fields shared by creating and updating a check run. A `conclusion` needs `status` `completed`
+ * or unset, and `status` `completed` or a `completedAt` needs a `conclusion`.
+ */
 export interface CheckRunFields {
   readonly status?: CheckRunStatus;
   readonly conclusion?: CheckRunConclusion;
@@ -104,14 +111,17 @@ function findProblem(input: CreateCheckRunInput | UpdateCheckRunInput): string |
   if (input.status !== undefined && !STATUSES.has(input.status)) return 'unknown status';
   if (input.conclusion !== undefined && !CONCLUSIONS.has(input.conclusion)) return 'unknown conclusion';
   if (input.status === 'completed' && input.conclusion === undefined) return 'a completed check run needs a conclusion';
+  if (input.completedAt !== undefined && input.conclusion === undefined) return 'completedAt needs a conclusion';
   if (input.conclusion !== undefined && input.status !== undefined && input.status !== 'completed') return 'a conclusion needs status completed';
   if (input.conclusion === 'action_required' && !input.detailsUrl) return 'action_required needs a detailsUrl';
   const output = input.output;
   if (output === undefined) return undefined;
   if (typeof output.title !== 'string' || output.title.trim() === '') return 'output.title must not be blank';
   if (typeof output.summary !== 'string' || output.summary === '') return 'output.summary must not be empty';
-  if (tooLong(output.summary)) return `output.summary is over ${MAX_CHECK_OUTPUT_LENGTH} characters`;
-  if (output.text !== undefined && tooLong(output.text)) return `output.text is over ${MAX_CHECK_OUTPUT_LENGTH} characters`;
+  if (tooLong(output.summary)) return `output.summary is over ${MAX_CHECK_OUTPUT_BYTES} bytes`;
+  if (output.text !== undefined && (typeof output.text !== 'string' || tooLong(output.text))) {
+    return `output.text must be at most ${MAX_CHECK_OUTPUT_BYTES} bytes`;
+  }
   for (const [i, a] of (output.annotations ?? []).entries()) {
     const why = annotationProblem(a);
     if (why !== undefined) return `annotation ${i} ${why}`;
@@ -128,9 +138,11 @@ function annotationProblem(a: CheckRunAnnotation): string | undefined {
     if (a.endColumn !== undefined && (!positive(a.endColumn) || a.endColumn < (a.startColumn ?? 1))) return 'has a bad endColumn';
   }
   if (!LEVELS.has(a.level)) return 'has an unknown level';
-  if (typeof a.message !== 'string' || a.message === '' || tooLong(a.message)) return 'needs a message of at most 65535 characters';
+  if (typeof a.message !== 'string' || a.message === '' || tooLong(a.message)) return `needs a message of at most ${MAX_CHECK_OUTPUT_BYTES} bytes`;
   if (a.title !== undefined && a.title.length > 255) return 'has a title over 255 characters';
-  if (a.rawDetails !== undefined && tooLong(a.rawDetails)) return 'has rawDetails over 65535 characters';
+  if (a.rawDetails !== undefined && (typeof a.rawDetails !== 'string' || tooLong(a.rawDetails))) {
+    return `has rawDetails over ${MAX_CHECK_OUTPUT_BYTES} bytes`;
+  }
   return undefined;
 }
 
@@ -149,4 +161,6 @@ function toWire(a: CheckRunAnnotation): Record<string, unknown> {
 }
 
 const positive = (n: unknown): boolean => Number.isSafeInteger(n) && (n as number) >= 1;
-const tooLong = (text: string): boolean => text.length > MAX_CHECK_OUTPUT_LENGTH;
+// Quick length test first: UTF-8 needs at least one byte per UTF-16 unit and at most three.
+const tooLong = (text: string): boolean =>
+  text.length > MAX_CHECK_OUTPUT_BYTES || (text.length * 3 > MAX_CHECK_OUTPUT_BYTES && Buffer.byteLength(text, 'utf8') > MAX_CHECK_OUTPUT_BYTES);

@@ -340,7 +340,6 @@ function annotationCount(body: Record<string, unknown>): number {
   return annotations?.length ?? 0;
 }
 
-
 function repoBase(ref: RepoRef): Result<string, ForgeError> {
   for (const [name, value] of [['owner', ref.owner], ['repo', ref.repo]] as const) {
     if (typeof value !== 'string' || !NAME.test(value) || value === '.' || value === '..') {
