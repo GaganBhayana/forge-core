@@ -112,7 +112,7 @@ Status values: `todo`, `review (PR #n)`, `done (PR #n)`, `blocked: <reason>`. Si
 - Acceptance: tests with the fake clock and fake HTTP client.
 
 ### FC-016 Check runs API
-- Status: review
+- Status: review (PR #18)
 - Size: S
 - Depends on: FC-009
 - Goal: create and update check runs with summary, text, annotations (batched by 50) and conclusion.
