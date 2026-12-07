@@ -16,6 +16,7 @@ import { systemClock, type Clock } from '../util/clock.ts';
 import { ForgeError } from '../util/errors.ts';
 import { err, ok, type Err, type Ok, type Result } from '../util/result.ts';
 import { retry, type BackoffOptions } from '../util/retry.ts';
+import { checkRunPayloads, type CreateCheckRunInput, type UpdateCheckRunInput } from './check-runs.ts';
 
 const int = () => number({ int: true });
 const actor = nullable(object({ login: string(), type: string() }));
@@ -45,6 +46,14 @@ const pullRequestFileSchema = object({
 const issueCommentSchema = object({ id: int(), body: optional(string()), html_url: string(), user: actor });
 const reviewSchema = object({ id: int(), state: string(), html_url: string() });
 const labelSchema = object({ name: string() });
+const checkRunSchema = object({
+  id: int(),
+  name: string(),
+  head_sha: string(),
+  status: string(),
+  conclusion: nullable(string()),
+  html_url: optional(nullable(string())),
+});
 
 /** A pull request, trimmed to the fields forge-core reads. */
 export type PullRequest = Infer<typeof pullRequestSchema>;
@@ -54,6 +63,8 @@ export type PullRequestFile = Infer<typeof pullRequestFileSchema>;
 export type IssueComment = Infer<typeof issueCommentSchema>;
 /** A submitted or pending pull request review. */
 export type PullRequestReview = Infer<typeof reviewSchema>;
+/** A check run, trimmed to the fields forge-core reads. */
+export type CheckRun = Infer<typeof checkRunSchema>;
 
 /** One inline comment in a review. `line` is a line number in the file, not a diff position. */
 export interface ReviewComment {
@@ -116,6 +127,14 @@ export interface GitHubRest {
   createReview(ref: RepoRef, number: number, input: CreateReviewInput): Promise<Result<PullRequestReview, ForgeError>>;
   /** Adds labels to an issue or PR and returns every label it now has. */
   addLabels(ref: RepoRef, issueNumber: number, labels: readonly string[]): Promise<Result<string[], ForgeError>>;
+  /**
+   * Creates a check run. Annotations beyond the first 50 are added by follow-up
+   * updates, 50 at a time. If one of those fails, the error's `details` hold
+   * the `checkRunId` and how many annotations were `annotationsSent`.
+   */
+  createCheckRun(ref: RepoRef, input: CreateCheckRunInput): Promise<Result<CheckRun, ForgeError>>;
+  /** Updates a check run; annotations are appended to its existing ones, 50 per request, as in `createCheckRun`. */
+  updateCheckRun(ref: RepoRef, checkRunId: number, input: UpdateCheckRunInput): Promise<Result<CheckRun, ForgeError>>;
 }
 
 const DEFAULT_BASE_URL = 'https://api.github.com';
@@ -135,7 +154,8 @@ const SECONDARY_LIMIT_WAIT_MS = 60_000;
  * rejects with a `ForgeError` gives that error without a retry (the source has
  * its own retry policy); any other exception is a retryable `UPSTREAM`. Reads and updates retry
  * every retryable error; `POST`s retry only `RATE_LIMITED`, which GitHub rejects
- * before acting, so a comment is never posted twice. Pagination links that point
+ * before acting, so a comment is never posted twice; a `PATCH` that adds check run
+ * annotations is treated the same way, since GitHub appends them. Pagination links that point
  * at another origin are refused so the token cannot leak.
  */
 export function createGitHubRest(options: GitHubRestOptions): GitHubRest {
@@ -158,7 +178,12 @@ export function createGitHubRest(options: GitHubRestOptions): GitHubRest {
     ...(maxRetryAfterMs === undefined ? {} : { maxRetryAfterMs }),
   };
 
-  async function send(method: HttpMethod, url: string, body?: unknown): Promise<Result<HttpResponse, ForgeError>> {
+  async function send(
+    method: HttpMethod,
+    url: string,
+    body?: unknown,
+    idempotent = method !== 'POST',
+  ): Promise<Result<HttpResponse, ForgeError>> {
     const where = describeTarget({ method, url });
     // A ForgeError the token source rejected with is final: the source has its own retry
     // policy (the installation-token cache retries), and retrying it here would multiply that.
@@ -192,14 +217,20 @@ export function createGitHubRest(options: GitHubRestOptions): GitHubRest {
       {
         ...retryOptions,
         shouldRetry: (error) =>
-          error !== sourceFailure && (method === 'POST' ? error.code === 'RATE_LIMITED' : error.retryable),
+          error !== sourceFailure && (idempotent ? error.retryable : error.code === 'RATE_LIMITED'),
       },
     );
   }
 
-  async function call<T>(method: HttpMethod, path: string, schema: Schema<T>, body?: unknown): Promise<Result<T, ForgeError>> {
+  async function call<T>(
+    method: HttpMethod,
+    path: string,
+    schema: Schema<T>,
+    body?: unknown,
+    idempotent?: boolean,
+  ): Promise<Result<T, ForgeError>> {
     const url = root + path;
-    const response = await send(method, url, body);
+    const response = await send(method, url, body, idempotent);
     return response.ok ? decode(response.value, schema, describeTarget({ method, url })) : response;
   }
 
@@ -224,6 +255,37 @@ export function createGitHubRest(options: GitHubRestOptions): GitHubRest {
       url = next;
     }
     return ok(items);
+  }
+
+  /** Sends the first check run request, then each further annotation batch as a PATCH that is not blindly retried. */
+  async function writeCheckRun(
+    ref: RepoRef,
+    id: number | undefined,
+    input: CreateCheckRunInput | UpdateCheckRunInput,
+  ): Promise<Result<CheckRun, ForgeError>> {
+    const repo = id === undefined ? repoBase(ref) : repoPath(ref, 'check-runs', id);
+    if (!repo.ok) return repo;
+    const payloads = checkRunPayloads(input);
+    if (!payloads.ok) return payloads;
+    const { first, more } = payloads.value;
+    const collection = id === undefined ? `${repo.value}/check-runs` : repo.value.replace(/\/\d+$/, '');
+    let result =
+      id === undefined
+        ? await call('POST', collection, checkRunSchema, first)
+        : await call('PATCH', repo.value, checkRunSchema, first, annotationCount(first) === 0);
+    let sent = annotationCount(first);
+    for (const batch of more) {
+      if (!result.ok) break;
+      const runId: number = result.value.id;
+      result = await call('PATCH', `${collection}/${runId}`, checkRunSchema, batch, false);
+      if (!result.ok) {
+        const { code, message, retryAfterMs } = result.error;
+        const details = { ...result.error.details, checkRunId: runId, annotationsSent: sent };
+        return err(new ForgeError(code, message, { details, cause: result.error, ...(retryAfterMs === undefined ? {} : { retryAfterMs }) }));
+      }
+      sent += annotationCount(batch);
+    }
+    return result;
   }
 
   return {
@@ -268,19 +330,33 @@ export function createGitHubRest(options: GitHubRestOptions): GitHubRest {
       const added = await call('POST', `${path.value}/labels`, array(labelSchema), { labels });
       return added.ok ? ok(added.value.map((label) => label.name)) : added;
     },
+    createCheckRun: (ref, input) => writeCheckRun(ref, undefined, input),
+    updateCheckRun: (ref, checkRunId, input) => writeCheckRun(ref, checkRunId, input),
   };
 }
 
-function repoPath(ref: RepoRef, collection: string, id: number): Result<string, ForgeError> {
+function annotationCount(body: Record<string, unknown>): number {
+  const annotations = (body['output'] as { annotations?: unknown[] } | undefined)?.annotations;
+  return annotations?.length ?? 0;
+}
+
+
+function repoBase(ref: RepoRef): Result<string, ForgeError> {
   for (const [name, value] of [['owner', ref.owner], ['repo', ref.repo]] as const) {
     if (typeof value !== 'string' || !NAME.test(value) || value === '.' || value === '..') {
       return err(new ForgeError('INVALID_INPUT', `invalid ${name} name`, { details: { [name]: String(value).slice(0, 100) } }));
     }
   }
+  return ok(`/repos/${ref.owner}/${ref.repo}`);
+}
+
+function repoPath(ref: RepoRef, collection: string, id: number): Result<string, ForgeError> {
+  const base = repoBase(ref);
+  if (!base.ok) return base;
   if (!Number.isSafeInteger(id) || id < 1) {
     return err(new ForgeError('INVALID_INPUT', `expected a positive integer id, got ${id}`));
   }
-  return ok(`/repos/${ref.owner}/${ref.repo}/${collection}/${id}`);
+  return ok(`${base.value}/${collection}/${id}`);
 }
 
 function reviewPayload(input: CreateReviewInput): Result<Record<string, unknown>, ForgeError> {
