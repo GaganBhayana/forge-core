@@ -48,7 +48,8 @@ export interface WebhookJob {
   /**
    * Runs every matching handler, one after another; a failing handler does not
    * stop the next. Never rejects: failures are logged and returned as an
-   * `UPSTREAM` error whose `cause` is the first failure.
+   * `UPSTREAM` error whose `cause` is the first failure. When the installation
+   * client cannot be created, no handler runs and that error is the `cause`.
    */
   run(): Promise<Result<void, ForgeError>>;
 }
@@ -254,7 +255,17 @@ function createJob(app: App, event: WebhookEvent, keys: readonly string[]): Webh
     eventName: event.name,
     keys,
     async run() {
-      const github = installationId === undefined ? undefined : app.client?.(installationId);
+      let github: GitHubRest | undefined;
+      try {
+        github = installationId === undefined ? undefined : app.client?.(installationId);
+      } catch (error) {
+        log.error('webhook installation client failed', { error });
+        app.dedup.delete(event.deliveryId);
+        return err(new ForgeError('UPSTREAM', 'webhook installation client could not be created', {
+          cause: error,
+          details: { deliveryId: event.deliveryId, handlers: [] },
+        }));
+      }
       const context: WebhookContext = { event, installationId, github, log };
       const failures: { key: string; error: unknown }[] = [];
       for (const key of keys) {

@@ -430,6 +430,35 @@ describe('createApp installation clients', () => {
     assert.equal(http.requests[0]?.headers?.['authorization'], 'Bearer ghs_installation12345678token0000');
   });
 
+  it('fails the job, runs no handler and forgets the ID when the token source throws synchronously', async (t) => {
+    const scheduler = tracked();
+    let runs = 0;
+    const app = await serve({
+      schedule: scheduler.schedule,
+      github: {
+        http: new FakeHttpClient([]),
+        tokens: {
+          tokenSource: () => {
+            throw new Error('no key for this installation');
+          },
+        },
+      },
+      handlers: { pull_request: () => void (runs += 1) },
+    });
+    t.after(app.close);
+
+    assert.equal((await app.post('pull_request', PR_OPENED, { id: 'no-client' })).status, 202);
+    const [result] = await scheduler.settled();
+    assert.equal(result?.ok, false);
+    assert.equal(!result?.ok && result?.error.code, 'UPSTREAM');
+    assert.equal(!result?.ok && (result?.error.cause as Error).message, 'no key for this installation');
+    assert.deepEqual(!result?.ok && result?.error.details, { deliveryId: 'no-client', handlers: [] });
+    assert.equal(runs, 0);
+    assert.match(app.lines.join('\n'), /"msg":"webhook installation client failed"/);
+
+    assert.equal((await app.post('pull_request', PR_OPENED, { id: 'no-client' })).status, 202, 'the redelivery is accepted');
+  });
+
   it('gives no client without github options or without an installation', async (t) => {
     const contexts: WebhookContext[] = [];
     const scheduler = tracked();
