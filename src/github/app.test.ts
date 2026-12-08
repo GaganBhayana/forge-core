@@ -275,6 +275,32 @@ describe('createApp request checks', () => {
     assert.equal(scheduler.jobs.length, 0);
   });
 
+  it('drops a request whose client disconnects mid-body and keeps serving', async (t) => {
+    const scheduler = tracked();
+    const app = await serve({ schedule: scheduler.schedule, handlers: { pull_request: () => {} } });
+    t.after(app.close);
+
+    const outcome = await new Promise<string>((resolve) => {
+      const req = httpRequest({
+        port: app.port,
+        host: '127.0.0.1',
+        method: 'POST',
+        path: '/',
+        headers: { 'content-type': 'application/json', 'content-length': String(PR_OPENED.length) },
+      });
+      req.on('response', (response) => resolve(`response ${response.statusCode}`));
+      req.on('error', () => resolve('no response'));
+      req.write(PR_OPENED.slice(0, 100), () => setTimeout(() => req.destroy(), 20));
+    });
+    assert.equal(outcome, 'no response');
+    await nextTurn();
+
+    assert.equal(scheduler.jobs.length, 0);
+    const levels = app.lines.map((line) => (JSON.parse(line) as Record<string, unknown>)['level']);
+    assert.ok(!levels.includes('warn') && !levels.includes('error'), 'an aborted request is not logged as a problem');
+    assert.equal((await app.post('pull_request', PR_OPENED)).status, 202);
+  });
+
   it('answers 400 for malformed JSON or missing headers, and 415 for form-encoded bodies', async (t) => {
     const scheduler = tracked();
     const app = await serve({ schedule: scheduler.schedule, handlers: { pull_request: () => {} } });

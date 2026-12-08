@@ -26,7 +26,9 @@ export interface WebhookContext {
 /**
  * Handles one delivery. Throwing, rejecting or returning a failed `Result`
  * marks the delivery as failed: it is logged, and its delivery ID is forgotten
- * so a redelivery from GitHub runs again.
+ * so a redelivery from GitHub runs again. That redelivery runs every matching
+ * handler again, including ones that already succeeded, so handlers should be
+ * idempotent (update a sticky comment rather than post a new one, say).
  */
 export type WebhookHandler = (
   context: WebhookContext,
