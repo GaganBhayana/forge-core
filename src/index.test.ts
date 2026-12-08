@@ -79,6 +79,11 @@ test('exposes sticky comment upsert in the github namespace', async () => {
   assert.equal(forge.github.MAX_COMMENT_LENGTH, 65_536);
 });
 
+test('exposes the webhook app server in the github namespace', async () => {
+  const forge = await import('./index.ts');
+  assert.equal(typeof forge.github.createApp, 'function');
+});
+
 test('exposes the llm namespace', async () => {
   const forge = await import('./index.ts');
   assert.equal(typeof forge.llm.asUntrustedData, 'function');

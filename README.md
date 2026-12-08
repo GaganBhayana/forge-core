@@ -21,7 +21,7 @@ npm install github:GaganBhayana/forge-core#v0.1.0
 | `forge-core` | The utilities below at the top level, and every module as a namespace (`github`, `evidence`, `llm`, ...) |
 | `forge-core/util` | `Result` (`ok`, `err`, `map`, ...), `ForgeError`, secret redaction, `createLogger`, `Clock`, `retry` with backoff |
 | `forge-core/schema` | A tiny runtime validator with static type inference (`object`, `string`, `array`, `parse`, `Infer`) |
-| `forge-core/github` | Webhook signature check, typed event parsing, delivery dedup, a minimal REST client, sticky PR comments, check runs with any number of annotations (`createCheckRun`, `updateCheckRun`), GitHub App JWTs (`createAppJwt`) and a cached, single-flight installation token source (`createInstallationTokenCache`) |
+| `forge-core/github` | Webhook signature check, typed event parsing, delivery dedup, a minimal REST client, sticky PR comments, check runs with any number of annotations (`createCheckRun`, `updateCheckRun`), GitHub App JWTs (`createAppJwt`), a cached, single-flight installation token source (`createInstallationTokenCache`) and `createApp`, a `node:http` webhook handler that verifies, dedups and routes deliveries to handlers with an installation-scoped client |
 | `forge-core/http` | The `HttpClient` interface over `fetch`, and `FakeHttpClient` for tests |
 | `forge-core/evidence` | The finding and report model, Markdown and SARIF 2.1.0 renderers |
 | `forge-core/llm` | The `LlmProvider` interface, a budget ledger, the prompt-injection guard and `FakeLlmProvider` |
