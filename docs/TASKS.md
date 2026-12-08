@@ -119,7 +119,7 @@ Status values: `todo`, `review (PR #n)`, `done (PR #n)`, `blocked: <reason>`. Si
 - Acceptance: tests for annotation batching.
 
 ### FC-017 App server with event routing
-- Status: review
+- Status: review (PR #19)
 - Size: M
 - Depends on: FC-008, FC-015
 - Goal: `createApp({ secret, handlers })` returning a `node:http` request handler that verifies, dedups, routes events to handlers with an installation-scoped client, and responds 202 quickly while work continues on the queue.
