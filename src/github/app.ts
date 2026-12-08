@@ -61,6 +61,17 @@ export interface WebhookJob {
  */
 export type WebhookScheduler = (job: WebhookJob) => void;
 
+/**
+ * Seen delivery IDs for {@link createApp}. `DeliveryDedupStore` fits; a store
+ * shared between instances (Redis, a database) may answer asynchronously.
+ */
+export interface WebhookDedupStore {
+  /** Records a delivery ID. Returns `true` the first time it is seen and `false` for a repeat. */
+  add(id: string): boolean | Promise<boolean>;
+  /** Forgets a delivery ID, so a redelivery runs again. */
+  delete(id: string): unknown;
+}
+
 /** How {@link createApp} builds installation clients: REST options plus an installation token source. */
 export interface AppGitHubOptions extends Omit<GitHubRestOptions, 'token'> {
   /** Usually the cache from `createInstallationTokenCache`. */
@@ -78,8 +89,12 @@ export interface AppOptions {
   readonly maxBodyBytes?: number;
   /** Gives handlers an installation-scoped `github` client. Leave unset for handlers that need none. */
   readonly github?: AppGitHubOptions;
-  /** Seen delivery IDs. Defaults to an in-memory `DeliveryDedupStore`; pass a shared one when running several instances. */
-  readonly dedup?: Pick<DeliveryDedupStore, 'add' | 'delete'>;
+  /**
+   * Seen delivery IDs. Defaults to an in-memory `DeliveryDedupStore`; pass a shared
+   * one when running several instances. A rejected `add` answers 500; a failed
+   * `delete` is logged.
+   */
+  readonly dedup?: WebhookDedupStore;
   /** Where accepted jobs go. Defaults to running each job with `setImmediate`, after the response is sent. */
   readonly schedule?: WebhookScheduler;
   /** Defaults to `createLogger()`. Headers, bodies, URLs and the secret are never logged. */
@@ -95,7 +110,7 @@ interface App {
   readonly path: string;
   readonly maxBodyBytes: number;
   readonly client: ((installationId: number) => GitHubRest) | undefined;
-  readonly dedup: Pick<DeliveryDedupStore, 'add' | 'delete'>;
+  readonly dedup: WebhookDedupStore;
   readonly schedule: WebhookScheduler;
   readonly log: Logger;
 }
@@ -197,7 +212,7 @@ async function handleRequest(app: App, request: IncomingMessage, response: Serve
   }
   const parsed = parseWebhookEvent(request.headers, body.value, { maxBodyBytes: app.maxBodyBytes });
   if (!parsed.ok) return rejectDelivery(app, request.headers, response, parsed.error);
-  accept(app, parsed.value, response);
+  await accept(app, parsed.value, response);
 }
 
 /** Answers a delivery that verified but did not parse. */
@@ -215,22 +230,22 @@ function rejectDelivery(app: App, headers: IncomingHttpHeaders, response: Server
   reply(response, 400, { error: 'invalid delivery' });
 }
 
-function accept(app: App, event: WebhookEvent, response: ServerResponse): void {
+async function accept(app: App, event: WebhookEvent, response: ServerResponse): Promise<void> {
   const fields = { deliveryId: event.deliveryId, event: event.name, ...(event.action === undefined ? {} : { action: event.action }) };
   const keys = routeKeys(event).filter((key) => app.handlers.has(key));
   if (keys.length === 0) {
     app.log.debug('webhook ignored', fields);
     return reply(response, 200, { status: event.name === 'ping' ? 'pong' : 'ignored' });
   }
-  if (!app.dedup.add(event.deliveryId)) {
+  if (!(await app.dedup.add(event.deliveryId))) {
     app.log.info('webhook duplicate delivery', fields);
     return reply(response, 200, { status: 'duplicate' });
   }
   try {
     app.schedule(createJob(app, event, keys));
   } catch (error) {
-    app.dedup.delete(event.deliveryId);
     app.log.error('webhook job could not be scheduled', { ...fields, error });
+    await forget(app, event.deliveryId, app.log);
     return reply(response, 503, { error: 'unavailable' });
   }
   app.log.info('webhook accepted', { ...fields, handlers: keys });
@@ -260,7 +275,7 @@ function createJob(app: App, event: WebhookEvent, keys: readonly string[]): Webh
         github = installationId === undefined ? undefined : app.client?.(installationId);
       } catch (error) {
         log.error('webhook installation client failed', { error });
-        app.dedup.delete(event.deliveryId);
+        await forget(app, event.deliveryId, log);
         return err(new ForgeError('UPSTREAM', 'webhook installation client could not be created', {
           cause: error,
           details: { deliveryId: event.deliveryId, handlers: [] },
@@ -276,7 +291,7 @@ function createJob(app: App, event: WebhookEvent, keys: readonly string[]): Webh
       }
       const first = failures[0];
       if (first === undefined) return ok(undefined);
-      app.dedup.delete(event.deliveryId);
+      await forget(app, event.deliveryId, log);
       const handlers = failures.map((failure) => failure.key);
       return err(new ForgeError('UPSTREAM', `webhook handler failed: ${handlers.join(', ')}`, {
         cause: first.error,
@@ -284,6 +299,15 @@ function createJob(app: App, event: WebhookEvent, keys: readonly string[]): Webh
       }));
     },
   };
+}
+
+/** Forgets a delivery ID so a redelivery runs again. A store that fails is logged, never thrown. */
+async function forget(app: App, deliveryId: string, log: Logger): Promise<void> {
+  try {
+    await app.dedup.delete(deliveryId);
+  } catch (error) {
+    log.warn('webhook delivery ID could not be forgotten', { deliveryId, error });
+  }
 }
 
 /** Runs one handler and returns what it failed with, or `undefined` on success. */

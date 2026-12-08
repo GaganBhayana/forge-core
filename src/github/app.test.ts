@@ -395,6 +395,58 @@ describe('createApp handler failures and scheduling', () => {
   });
 });
 
+describe('createApp dedup stores', () => {
+  it('awaits an asynchronous shared store', async (t) => {
+    const seen = new Set<string>();
+    const store = {
+      add: (id: string) => nextTurn().then(() => (seen.has(id) ? false : (seen.add(id), true))),
+      delete: (id: string) => nextTurn().then(() => seen.delete(id)),
+    };
+    const jobs: WebhookJob[] = [];
+    const app = await serve({
+      schedule: (job) => void jobs.push(job),
+      dedup: store,
+      handlers: {
+        pull_request: () => {
+          throw new Error('first try fails');
+        },
+      },
+    });
+    t.after(app.close);
+
+    assert.equal((await app.post('pull_request', PR_OPENED, { id: 'shared' })).status, 202);
+    assert.deepEqual((await app.post('pull_request', PR_OPENED, { id: 'shared' })).json, { status: 'duplicate' });
+    assert.equal(jobs.length, 1);
+    assert.equal((await jobs[0]?.run())?.ok, false);
+    assert.equal(seen.has('shared'), false, 'the failed delivery is forgotten');
+    assert.equal((await app.post('pull_request', PR_OPENED, { id: 'shared' })).status, 202);
+  });
+
+  it('answers 500 when the store rejects on add, and logs a failed delete without changing the result', async (t) => {
+    const scheduler = tracked();
+    const broken = {
+      add: (id: string) => (id === 'down' ? Promise.reject(new Error('store down')) : Promise.resolve(true)),
+      delete: () => Promise.reject(new Error('store down')),
+    };
+    const app = await serve({
+      schedule: scheduler.schedule,
+      dedup: broken,
+      handlers: { pull_request: () => Promise.reject(new Error('handler failed')) },
+    });
+    t.after(app.close);
+
+    const down = await app.post('pull_request', PR_OPENED, { id: 'down' });
+    assert.equal(down.status, 500);
+    assert.deepEqual(down.json, { error: 'internal error' });
+    assert.equal(scheduler.jobs.length, 0);
+
+    assert.equal((await app.post('pull_request', PR_OPENED, { id: 'up' })).status, 202);
+    const [result] = await scheduler.settled();
+    assert.equal(!result?.ok && result?.error.message, 'webhook handler failed: pull_request');
+    assert.match(app.lines.join('\n'), /"msg":"webhook delivery ID could not be forgotten"/);
+  });
+});
+
 describe('createApp installation clients', () => {
   it('gives handlers a client authenticated as the payload installation', async (t) => {
     const http = new FakeHttpClient([
