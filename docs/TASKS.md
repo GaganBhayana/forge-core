@@ -126,7 +126,7 @@ Status values: `todo`, `review (PR #n)`, `done (PR #n)`, `blocked: <reason>`. Si
 - Acceptance: integration test that posts a signed fixture to a local server and asserts the handler ran once.
 
 ### FC-018 In-memory job queue
-- Status: todo
+- Status: done (PR #20)
 - Size: M
 - Depends on: FC-003
 - Goal: `src/queue/memory.ts` with concurrency limit, retries with backoff, dead-letter list and idempotency keys.
