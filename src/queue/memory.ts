@@ -117,7 +117,12 @@ export interface MemoryQueue<P> {
   clearDeadLetters(): DeadLetter<P>[];
   /** Resolves when no job is queued, running or waiting to retry. */
   onIdle(): Promise<void>;
-  /** Refuses new jobs, then resolves when accepted ones, retries included, are done. */
+  /**
+   * Refuses new jobs, then resolves when accepted ones, retries included, are done.
+   * That can take up to `maxRetryAfterMs` or the backoff cap for a waiting retry,
+   * and forever for a handler that never settles, so a shutdown path should race
+   * it against its own deadline.
+   */
   close(): Promise<void>;
 }
 
@@ -235,6 +240,15 @@ export function createMemoryQueue<P>(options: MemoryQueueOptions<P>): MemoryQueu
   const clock = options.clock ?? systemClock;
   const log = options.log;
 
+  /** Logs without letting a failing logger break the queue's bookkeeping. */
+  function note(level: 'warn' | 'error', msg: string, fields: Record<string, unknown>): void {
+    try {
+      log?.[level](msg, fields);
+    } catch {
+      // A broken logger must not lose the job or leave onIdle() pending.
+    }
+  }
+
   const ready = new Fifo<Job<P>>();
   const active = new Map<string, string>();
   const done = new Map<string, Done>();
@@ -255,7 +269,10 @@ export function createMemoryQueue<P>(options: MemoryQueueOptions<P>): MemoryQueu
     for (const resolve of waiters) resolve();
   }
 
-  /** Starts jobs on a later turn, so `enqueue` returns before any handler runs. */
+  /**
+   * Starts jobs on a later turn, so `enqueue` returns before any handler runs and
+   * the event loop gets a turn between batches even when handlers never do I/O.
+   */
   function schedulePump(): void {
     if (pumpScheduled) return;
     pumpScheduled = true;
@@ -282,8 +299,7 @@ export function createMemoryQueue<P>(options: MemoryQueueOptions<P>): MemoryQueu
     running -= 1;
     if (failure === undefined) complete(job);
     else fail(job, failure.error);
-    pump();
-    checkIdle();
+    schedulePump();
   }
 
   /** Drops completed keys that expired or exceed `maxKeys`, oldest first. */
@@ -308,7 +324,7 @@ export function createMemoryQueue<P>(options: MemoryQueueOptions<P>): MemoryQueu
     try {
       return shouldRetry(error, job.attempt);
     } catch (thrown) {
-      log?.error('queue shouldRetry threw', { jobId: job.id, error: thrown });
+      note('error', 'queue shouldRetry threw', { jobId: job.id, error: thrown });
       return false;
     }
   }
@@ -322,13 +338,12 @@ export function createMemoryQueue<P>(options: MemoryQueueOptions<P>): MemoryQueu
     if (hint !== undefined && hint > maxRetryAfterMs) return deadLetter(job, error, 'retry-after too long');
     const backoffMs = backoffDelay(job.attempt, backoff);
     const delayMs = hint === undefined ? backoffMs : Math.max(hint, backoffMs);
-    log?.warn('queue job failed, retrying', { ...fields, delayMs });
+    note('warn', 'queue job failed, retrying', { ...fields, delayMs });
     delayed += 1;
     const requeue = (): void => {
       delayed -= 1;
       ready.push(job);
-      pump();
-      checkIdle();
+      schedulePump();
     };
     clock.sleep(delayMs).then(requeue, requeue);
   }
@@ -338,11 +353,11 @@ export function createMemoryQueue<P>(options: MemoryQueueOptions<P>): MemoryQueu
     const entry: DeadLetter<P> = { id: job.id, key: job.key, payload: job.payload, attempts: job.attempt, error, failedAt: clock.now() };
     dead.push(entry);
     if (dead.length > maxDeadLetters) dead = dead.slice(dead.length - maxDeadLetters);
-    log?.error('queue job dead-lettered', { jobId: job.id, attempts: job.attempt, reason, error });
+    note('error', 'queue job dead-lettered', { jobId: job.id, attempts: job.attempt, reason, error });
     try {
       options.onDeadLetter?.(entry);
     } catch (thrown) {
-      log?.warn('queue onDeadLetter threw', { jobId: job.id, error: thrown });
+      note('warn', 'queue onDeadLetter threw', { jobId: job.id, error: thrown });
     }
   }
 

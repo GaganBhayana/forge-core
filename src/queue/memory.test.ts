@@ -70,6 +70,17 @@ describe('createMemoryQueue', () => {
     assert.equal(peak, 2);
   });
 
+  it('gives the event loop a turn between batches when handlers never do I/O', async () => {
+    let done = 0;
+    const { queue } = setup<number>({ concurrency: 2, handler: () => void (done += 1) });
+    for (let n = 0; n < 1000; n++) queue.enqueue(n);
+    await nextTurn();
+    await nextTurn();
+    assert.ok(done > 0 && done < 1000, `expected a partial batch after two turns, got ${done} of 1000`);
+    await queue.onIdle();
+    assert.equal(done, 1000);
+  });
+
   describe('retries', () => {
     it('retries a thrown error with exponential backoff and frees the slot while waiting', async () => {
       const attempts: number[] = [];
@@ -138,6 +149,31 @@ describe('createMemoryQueue', () => {
       clock.advance(1);
       await queue.onIdle();
       assert.equal(calls, 2);
+    });
+
+    it('keeps retrying and settles when the logger throws', async () => {
+      let calls = 0;
+      const clock = new FakeClock({ autoAdvance: true });
+      const log = createLogger({
+        sink: () => {
+          throw new Error('log sink down');
+        },
+      });
+      const queue = createMemoryQueue<string>({
+        clock,
+        log,
+        handler: (payload) => {
+          calls += 1;
+          if (payload === 'dead' || calls === 1) throw new Error('boom');
+        },
+      });
+      queue.enqueue('retry');
+      await queue.onIdle();
+      assert.equal(calls, 2, 'the failed attempt was retried although logging it threw');
+      queue.enqueue('dead', { maxAttempts: 1 });
+      await queue.onIdle();
+      assert.equal(queue.deadLetters()[0]?.payload, 'dead', 'dead-lettered although logging it threw');
+      assert.deepEqual(queue.stats(), { queued: 0, running: 0, delayed: 0, deadLetters: 1 });
     });
 
     it('honours a per-job maxAttempts', async () => {
