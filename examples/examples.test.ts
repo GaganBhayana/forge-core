@@ -1,12 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { ForgeError } from 'forge-core';
+import { ForgeError, createLogger } from 'forge-core';
 import { signBody } from 'forge-core/github';
 import { FakeLlmProvider } from 'forge-core/llm';
 import { renderExampleReport } from './evidence.ts';
 import { summarise } from './llm.ts';
+import { createQueuedApp } from './queue.ts';
 import { runNodeVersion } from './sandbox.ts';
 import { handleDelivery } from './webhook.ts';
 
@@ -80,4 +83,41 @@ test('sandbox example reports a missing working directory as an error', async ()
   const run = await runNodeVersion('/nonexistent/forge-core-example');
   assert.equal(run.ok, false);
   assert.equal(!run.ok && run.error.code, 'NOT_FOUND');
+});
+
+test('queue example runs a signed delivery once on the queue and closes cleanly', async (t) => {
+  const body = await readFile(new URL('test/fixtures/webhooks/pull_request.opened.json', root), 'utf8');
+  const seen: number[] = [];
+  const { app, queue } = createQueuedApp({
+    secret: 's3cret',
+    log: createLogger({ sink: () => undefined }),
+    handlers: {
+      'pull_request.opened': ({ event }) => {
+        seen.push((event.raw as { number: number }).number);
+      },
+    },
+  });
+  const server = createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  const { port } = server.address() as AddressInfo;
+  const post = (deliveryId: string): Promise<Response> =>
+    fetch(`http://127.0.0.1:${port}/`, {
+      method: 'POST',
+      body,
+      headers: {
+        'content-type': 'application/json',
+        'x-github-event': 'pull_request',
+        'x-github-delivery': deliveryId,
+        'x-hub-signature-256': signBody('s3cret', body),
+      },
+    });
+
+  assert.equal((await post('queue-example-1')).status, 202);
+  await queue.onIdle();
+  assert.deepEqual(seen, [42]);
+  assert.deepEqual(queue.stats(), { queued: 0, running: 0, delayed: 0, deadLetters: 0 });
+
+  await queue.close();
+  assert.equal((await post('queue-example-2')).status, 503, 'a closed queue answers 503 so GitHub can redeliver');
 });

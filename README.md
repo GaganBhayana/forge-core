@@ -26,6 +26,7 @@ npm install github:GaganBhayana/forge-core#v0.1.0
 | `forge-core/evidence` | The finding and report model, Markdown and SARIF 2.1.0 renderers |
 | `forge-core/llm` | The `LlmProvider` interface, a budget ledger, the prompt-injection guard and `FakeLlmProvider` |
 | `forge-core/sandbox` | The `Runner` interface and a local process runner with timeouts, output caps and an empty environment |
+| `forge-core/queue` | `createMemoryQueue`, an in-process job queue with a concurrency limit, retries with backoff, a dead-letter list and idempotency keys |
 
 Expected failures come back as a `Result` (`{ ok: true, value }` or `{ ok: false, error }`, where `error` is a `ForgeError` with a `code`); functions throw only for programmer errors.
 
@@ -122,6 +123,32 @@ export async function runNodeVersion(cwd: string): Promise<Result<string, ForgeE
   const run = await runner.run(process.execPath, ['--version'], { cwd, timeoutMs: 10_000 });
   if (!run.ok) return err(run.error);
   return ok(run.value.stdout.trim());
+}
+```
+
+Run webhook handlers on a queue with retries and a dead-letter list:
+
+```ts
+// examples/queue.ts
+import { createApp, type AppOptions, type AppRequestHandler, type WebhookJob } from 'forge-core/github';
+import { createMemoryQueue, type MemoryQueue } from 'forge-core/queue';
+
+/**
+ * A webhook server whose handler work runs on an in-memory queue: two jobs at a
+ * time, three attempts with backoff, then the dead-letter list. A full or closed
+ * queue answers 503 so GitHub can redeliver; the delivery ID as the job key keeps
+ * a redelivery from running alongside a job that is still retrying.
+ */
+export function createQueuedApp(options: Omit<AppOptions, 'schedule'>): { app: AppRequestHandler; queue: MemoryQueue<WebhookJob> } {
+  const queue = createMemoryQueue<WebhookJob>({ handler: (job) => job.run(), concurrency: 2, maxAttempts: 3 });
+  const app = createApp({
+    ...options,
+    schedule: (job) => {
+      const queued = queue.enqueue(job, { key: job.deliveryId });
+      if (!queued.ok) throw queued.error;
+    },
+  });
+  return { app, queue };
 }
 ```
 
