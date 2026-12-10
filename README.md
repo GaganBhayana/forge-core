@@ -27,6 +27,7 @@ npm install github:GaganBhayana/forge-core#v0.1.0
 | `forge-core/llm` | The `LlmProvider` interface, a budget ledger, the prompt-injection guard and `FakeLlmProvider` |
 | `forge-core/sandbox` | The `Runner` interface and a local process runner with timeouts, output caps and an empty environment |
 | `forge-core/queue` | `createMemoryQueue`, an in-process job queue with a concurrency limit, retries with backoff, a dead-letter list and idempotency keys |
+| `forge-core/config` | `parseYaml`, a safe parser for the YAML subset config files use (no anchors, tags, multiple documents or multi-line plain or quoted values; depth, line and size limits; errors with line and column that never quote the file), and `loadConfig`, which parses and validates with a schema |
 
 Expected failures come back as a `Result` (`{ ok: true, value }` or `{ ok: false, error }`, where `error` is a `ForgeError` with a `code`); functions throw only for programmer errors.
 
@@ -163,6 +164,35 @@ export function createQueuedApp(options: Omit<AppOptions, 'schedule'>): { app: A
     },
   });
   return { app, queue };
+}
+```
+
+Read a repo config file and validate it with a schema:
+
+```ts
+// examples/config.ts
+import { err, ok, type Result } from 'forge-core';
+import { formatYamlError, loadConfig } from 'forge-core/config';
+import { array, boolean, number, object, optional, string, type Infer } from 'forge-core/schema';
+
+const settings = object(
+  {
+    enabled: boolean(),
+    threshold: number({ min: 0, max: 100 }),
+    labels: optional(array(string({ min: 1, max: 50 }), { max: 20 })),
+  },
+  { unknownKeys: 'reject' },
+);
+
+/** The settings a repository can put in `.example.yml`. */
+export type Settings = Infer<typeof settings>;
+
+/** Reads `.example.yml` and returns its settings, or one readable line per problem. */
+export function readSettings(text: string): Result<Settings, string[]> {
+  const loaded = loadConfig(text, settings);
+  if (loaded.ok) return ok(loaded.value);
+  if (loaded.error.kind === 'yaml') return err([formatYamlError(loaded.error.error, '.example.yml')]);
+  return err(loaded.error.issues.map((issue) => `.example.yml: ${issue.path || '(root)'}: ${issue.message}`));
 }
 ```
 

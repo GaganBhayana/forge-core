@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { ForgeError, createLogger, err } from 'forge-core';
 import { signBody } from 'forge-core/github';
 import { FakeLlmProvider } from 'forge-core/llm';
+import { readSettings } from './config.ts';
 import { renderExampleReport } from './evidence.ts';
 import { summarise } from './llm.ts';
 import { createQueuedApp } from './queue.ts';
@@ -156,4 +157,19 @@ test('queue example dead-letters a permanent handler failure without retrying it
   assert.equal(dead?.attempts, 1);
   assert.equal((dead?.error as ForgeError | undefined)?.code, 'INVALID_INPUT', 'the handler error, not the UPSTREAM wrapper');
   await queue.close();
+});
+
+test('config example reads settings and explains YAML and schema problems', () => {
+  assert.deepEqual(readSettings('enabled: true\nthreshold: 70\nlabels: [bug, docs]\n'), {
+    ok: true,
+    value: { enabled: true, threshold: 70, labels: ['bug', 'docs'] },
+  });
+  assert.deepEqual(readSettings('enabled: true\nthreshold: *limit\n'), {
+    ok: false,
+    error: ['.example.yml:2:12: aliases (*name) are not supported'],
+  });
+  assert.deepEqual(readSettings('enabled: yes\nthreshold: 70\n'), {
+    ok: false,
+    error: ['.example.yml: enabled: expected boolean, received string'],
+  });
 });

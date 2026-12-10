@@ -58,6 +58,11 @@
       "types": "./dist/queue/index.d.ts",
       "default": "./dist/queue/index.js"
     },
+    "./config": {
+      "forge-core-source": "./src/config/index.ts",
+      "types": "./dist/config/index.d.ts",
+      "default": "./dist/config/index.js"
+    },
     "./package.json": "./package.json"
   },
   "types": "./dist/index.d.ts",
