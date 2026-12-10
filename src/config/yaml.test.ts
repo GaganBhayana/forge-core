@@ -93,6 +93,11 @@ const invalid: [name: string, input: string, code: YamlErrorCode, line: number, 
   ['block indentation indicator', 'a: |2\n   x', 'unsupported', 1, 5],
   ['text after a block scalar header', 'a: | x\n  y', 'syntax', 1, 6],
   ['reserved indicator', 'a: @x', 'syntax', 1, 4],
+  ['plain value starting with ]', 'a: ]', 'syntax', 1, 4],
+  ['plain value starting with }', 'a: }', 'syntax', 1, 4],
+  ['plain value starting with a comma', 'a: ,x', 'syntax', 1, 4],
+  ['list item starting with ]', '- ]x', 'syntax', 1, 3],
+  ['root value starting with }', '}', 'syntax', 1, 1],
   ['infinity', 'a: .inf', 'unsupported', 1, 4],
   ['NaN in a flow list', 'a: [.nan]', 'unsupported', 1, 5],
   ['integer beyond the safe range', 'id: 12345678901234567890', 'number_out_of_range', 1, 5],
@@ -153,6 +158,18 @@ test('a __proto__ key becomes an own property and leaves prototypes alone', () =
   assert.ok(Object.hasOwn(value, '__proto__'));
   assert.equal(({} as Record<string, unknown>)['polluted'], undefined);
   assert.deepEqual(JSON.parse(JSON.stringify(value)), JSON.parse('{"__proto__":{"polluted":true},"x":{"__proto__":1}}'));
+});
+
+test('a plain value continued on the next line points to block scalars', () => {
+  const parsed = parseYaml('description: a long\n  sentence');
+  assert.ok(!parsed.ok);
+  assert.equal(parsed.error.code, 'bad_indentation');
+  assert.match(parsed.error.message, /block scalar/);
+  assert.deepEqual(parseYaml('description: >\n  a long\n  sentence'), { ok: true, value: { description: 'a long sentence\n' } });
+});
+
+test('quoted values may start with flow indicators', () => {
+  assert.deepEqual(parseYaml('a: "]"\nb: \'}\'\nc: ",x"'), { ok: true, value: { a: ']', b: '}', c: ',x' } });
 });
 
 test('formatYamlError gives file:line:column: message', () => {

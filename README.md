@@ -27,7 +27,7 @@ npm install github:GaganBhayana/forge-core#v0.1.0
 | `forge-core/llm` | The `LlmProvider` interface, a budget ledger, the prompt-injection guard and `FakeLlmProvider` |
 | `forge-core/sandbox` | The `Runner` interface and a local process runner with timeouts, output caps and an empty environment |
 | `forge-core/queue` | `createMemoryQueue`, an in-process job queue with a concurrency limit, retries with backoff, a dead-letter list and idempotency keys |
-| `forge-core/config` | `parseYaml`, a safe parser for the YAML subset config files use (no anchors, tags or multiple documents; depth, line and size limits; errors with line and column that never quote the file), and `loadConfig`, which parses and validates with a schema |
+| `forge-core/config` | `parseYaml`, a safe parser for the YAML subset config files use (no anchors, tags, multiple documents or multi-line plain or quoted values; depth, line and size limits; errors with line and column that never quote the file), and `loadConfig`, which parses and validates with a schema |
 
 Expected failures come back as a `Result` (`{ ok: true, value }` or `{ ok: false, error }`, where `error` is a `ForgeError` with a `code`); functions throw only for programmer errors.
 

@@ -96,8 +96,9 @@ const FLOW_INDICATORS = ',[]{}';
  * YAML 1.2 core schema (`yes`/`no` stay strings); keys are always strings.
  *
  * Anchors, aliases, tags, directives, merge keys, complex keys, multiple documents and
- * multi-line quoted or flow values are rejected, as are duplicate keys, tab indentation and
- * documents over the {@link YAML_LIMITS}. Runs in time linear in the input.
+ * multi-line plain, quoted or flow values are rejected (use a `|` or `>` block scalar for
+ * long text), as are duplicate keys, tab indentation, plain values starting with an indicator
+ * such as `]` or `@`, and documents over the {@link YAML_LIMITS}. Runs in time linear in the input.
  * Throws a `RangeError` only for invalid options.
  */
 export function parseYaml(text: string, options: YamlOptions = {}): Result<YamlValue, YamlError> {
@@ -218,7 +219,9 @@ function checkNodeStart(raw: string, line: number, col: number): void {
   if (ch === '&') fail('anchor', 'anchors (&name) are not supported', line, col);
   if (ch === '*') fail('alias', 'aliases (*name) are not supported', line, col);
   if (ch === '!') fail('tag', 'tags (!tag) are not supported', line, col);
-  if (ch === '%' || ch === '@' || ch === '`') fail('syntax', 'a plain value cannot start with this character; quote it', line, col);
+  if (ch === '%' || ch === '@' || ch === '`' || ch === ',' || ch === ']' || ch === '}') {
+    fail('syntax', 'a plain value cannot start with this character; quote it', line, col);
+  }
   if (ch === '?' && isSpaceOrEnd(raw, col + 1)) fail('complex_key', 'complex keys ("? ") are not supported', line, col);
 }
 
@@ -252,7 +255,9 @@ function nextEntry(s: State, from: number, indent: number): number {
   if (j >= s.lines.length || endsBlock(s, j)) return -1;
   const ind = checkedIndent(s, j);
   if (ind < indent) return -1;
-  if (ind > indent) fail('bad_indentation', 'unexpected indentation', j, ind);
+  if (ind > indent) {
+    fail('bad_indentation', 'unexpected indentation; to continue a value on the next line, use a | or > block scalar', j, ind);
+  }
   return j;
 }
 
