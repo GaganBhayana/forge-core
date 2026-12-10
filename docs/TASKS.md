@@ -133,7 +133,7 @@ Status values: `todo`, `review (PR #n)`, `done (PR #n)`, `blocked: <reason>`. Si
 - Acceptance: tests for retry, dead-letter and duplicate keys.
 
 ### FC-019 Minimal YAML subset parser for repo config
-- Status: todo
+- Status: review
 - Size: M
 - Depends on: FC-004
 - Goal: parse the YAML subset used by config files (maps, lists, scalars, quoted strings, comments, block indentation) into JSON, then validate with a schema. Reject anchors, tags and multi-docs with clear errors.
