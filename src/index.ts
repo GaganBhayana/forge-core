@@ -3,7 +3,7 @@
  *
  * The root entry exports the utilities (`ok`, `err`, `ForgeError`, `createLogger`,
  * `retry`, ...) directly and every other module as a namespace (`github`, `evidence`,
- * `llm`, `sandbox`, `schema`, `http`, `queue`). Each module is also its own entry point,
+ * `llm`, `sandbox`, `schema`, `http`, `queue`, `config`). Each module is also its own entry point,
  * for example `forge-core/github`, so a product can import only what it uses.
  */
 
@@ -19,3 +19,4 @@ export * as http from './http/index.ts';
 export * as llm from './llm/index.ts';
 export * as sandbox from './sandbox/index.ts';
 export * as queue from './queue/index.ts';
+export * as config from './config/index.ts';

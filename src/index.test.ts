@@ -25,7 +25,7 @@ test('every subpath export resolves to the same module as its namespace', async 
   const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')) as {
     exports: Record<string, unknown>;
   };
-  const names = ['github', 'evidence', 'llm', 'sandbox', 'schema', 'util', 'http', 'queue'] as const;
+  const names = ['github', 'evidence', 'llm', 'sandbox', 'schema', 'util', 'http', 'queue', 'config'] as const;
   assert.deepEqual(
     Object.keys(pkg.exports).filter((key) => key !== '.' && key !== './package.json').sort(),
     names.map((name) => `./${name}`).sort(),
@@ -102,4 +102,11 @@ test('exposes the queue namespace', async () => {
   const forge = await import('./index.ts');
   assert.equal(typeof forge.queue.createMemoryQueue, 'function');
   assert.equal(forge.queue.MAX_JOB_KEY_LENGTH, 512);
+});
+
+test('exposes the config namespace', async () => {
+  const forge = await import('./index.ts');
+  assert.equal(typeof forge.config.parseYaml, 'function');
+  assert.equal(typeof forge.config.loadConfig, 'function');
+  assert.equal(forge.config.YAML_LIMITS.maxDepth, 32);
 });
