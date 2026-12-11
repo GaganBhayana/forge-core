@@ -69,6 +69,7 @@ To check the comment stays single, open the app's settings, go to **Advanced →
 | --- | --- |
 | The proxy shows `401` | `WEBHOOK_SECRET` differs from the app's webhook secret. The signature covers the exact bytes GitHub sent, so a proxy that rewrites the body also gives 401; with the right secret, try a tunnel that forwards the body unchanged. |
 | `202` but no comment, and the log shows `UNAUTHORIZED` | The app lacks **Pull requests: Read and write**, or the installation has not accepted the new permissions yet (the owner accepts them under the installation's settings). |
+| `cannot read PRIVATE_KEY_PATH (ENOENT)` at start | The path is wrong. Give the full path: a `~` inside quotes is not expanded. |
 | The app exits at start with a message about the key | `PRIVATE_KEY_PATH` points to something other than the App's RSA private key, or the key is encrypted. |
 | A second hello comment | `BOT_LOGIN` does not match the app's bot user, so the app does not recognise its own comment. |
 

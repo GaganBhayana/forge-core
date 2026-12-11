@@ -16,8 +16,18 @@ function setting(name: string): string {
   return value.trim();
 }
 
+function readKey(path: string): string {
+  try {
+    return readFileSync(path, 'utf8');
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code ?? 'unreadable';
+    console.error(`hello-app: cannot read PRIVATE_KEY_PATH (${code}); give the full path to the .pem file`);
+    process.exit(1);
+  }
+}
+
 const appId = setting('APP_ID');
-const privateKey = readFileSync(setting('PRIVATE_KEY_PATH'), 'utf8');
+const privateKey = readKey(setting('PRIVATE_KEY_PATH'));
 const secret = setting('WEBHOOK_SECRET');
 const botLogin = setting('BOT_LOGIN');
 const port = Number(process.env['PORT'] ?? '3000');
