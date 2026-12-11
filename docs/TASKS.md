@@ -140,7 +140,7 @@ Status values: `todo`, `review (PR #n)`, `done (PR #n)`, `blocked: <reason>`. Si
 - Acceptance: table-driven tests incl. hostile inputs (deep nesting limit, very long lines).
 
 ### FC-020 Example app and docs
-- Status: review
+- Status: review (PR #22)
 - Size: S
 - Depends on: FC-017, FC-019
 - Goal: `examples/hello-app/` that comments "hello" with a sticky comment on new PRs; docs page on running it locally with a smee-style proxy.
