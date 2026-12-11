@@ -26,9 +26,9 @@ async function readmeExamples(): Promise<Map<string, string>> {
   return blocks;
 }
 
-test('every example file is shown in the README exactly as it is', async () => {
+test('every top-level example file is shown in the README exactly as it is', async () => {
   const blocks = await readmeExamples();
-  const files = (await readdir(new URL('examples/', root))).filter((name) => !name.endsWith('.test.ts'));
+  const files = (await readdir(new URL('examples/', root))).filter((name) => name.endsWith('.ts') && !name.endsWith('.test.ts'));
   assert.ok(files.length >= 4);
   for (const name of files) {
     const path = `examples/${name}`;

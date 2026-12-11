@@ -35,6 +35,8 @@ Expected failures come back as a `Result` (`{ ok: true, value }` or `{ ok: false
 
 These are the files in [`examples/`](examples/); a test runs each one and checks that this README shows it unchanged.
 
+For a complete GitHub App, see [`examples/hello-app/`](examples/hello-app/), which says hello on new pull requests with a sticky comment; [docs/hello-app.md](docs/hello-app.md) shows how to run it locally through a webhook proxy.
+
 Verify and parse a webhook delivery:
 
 ```ts
