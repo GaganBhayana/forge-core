@@ -15,6 +15,8 @@ All notable changes to forge-core are listed here. The format follows [Keep a Ch
 
 - `config`: new `forge-core/config` entry point. `parseYaml` turns the YAML subset used by repo config files into JSON: block mappings and lists, single-line flow `[...]` and `{...}`, plain and quoted scalars resolved with the YAML 1.2 core schema (`yes` and `no` stay strings), `|` and `>` block scalars, comments and one optional `---`. Plain and quoted values must fit on one line (use a block scalar for long text). Anchors, aliases, tags, directives, merge keys, complex keys, multiple documents, duplicate keys, tab indentation and plain values starting with an indicator such as `]` are rejected with a code, line and column, and messages never quote the input. Depth (32), line length (16,384) and size (1 MiB) are capped, `__proto__` is an ordinary key, and parsing is linear in the input. `loadConfig(text, schema)` parses and then validates with a `forge-core/schema` schema.
 
+- `examples/hello-app/`: a complete GitHub App that comments hello on newly opened pull requests through `createApp`, an installation token cache and `upsertStickyComment`, with a test that sends signed deliveries to it; [docs/hello-app.md](docs/hello-app.md) explains creating the App and running it locally through a smee.io webhook proxy.
+
 ### Changed
 
 - `github`: `createGitHubRest` no longer retries when the token source rejects with a `ForgeError`, since the source has its own retry policy; other exceptions from a token source are still retried.
