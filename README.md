@@ -24,7 +24,7 @@ npm install github:GaganBhayana/forge-core#v0.1.0
 | `forge-core/github` | Webhook signature check, typed event parsing, delivery dedup, a minimal REST client, sticky PR comments, check runs with any number of annotations (`createCheckRun`, `updateCheckRun`), GitHub App JWTs (`createAppJwt`), a cached, single-flight installation token source (`createInstallationTokenCache`) and `createApp`, a `node:http` webhook handler that verifies, dedups and routes deliveries to handlers with an installation-scoped client |
 | `forge-core/http` | The `HttpClient` interface over `fetch`, and `FakeHttpClient` for tests |
 | `forge-core/evidence` | The finding and report model, Markdown and SARIF 2.1.0 renderers |
-| `forge-core/llm` | The `LlmProvider` interface, a budget ledger, the prompt-injection guard and `FakeLlmProvider` |
+| `forge-core/llm` | The `LlmProvider` interface, a dated model price table (`priceFor`) with caller overrides, a budget ledger, the prompt-injection guard and `FakeLlmProvider` |
 | `forge-core/sandbox` | The `Runner` interface and a local process runner with timeouts, output caps and an empty environment |
 | `forge-core/queue` | `createMemoryQueue`, an in-process job queue with a concurrency limit, retries with backoff, a dead-letter list and idempotency keys |
 | `forge-core/config` | `parseYaml`, a safe parser for the YAML subset config files use (no anchors, tags, multiple documents or multi-line plain or quoted values; depth, line and size limits; errors with line and column that never quote the file), and `loadConfig`, which parses and validates with a schema |
