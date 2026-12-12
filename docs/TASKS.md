@@ -149,7 +149,7 @@ Status values: `todo`, `review (PR #n)`, `done (PR #n)`, `blocked: <reason>`. Si
 ## M3 Model layer (target 31 Jan 2027)
 
 ### FC-021 Model price table
-- Status: review
+- Status: review (PR #23)
 - Size: S
 - Depends on: FC-011
 - Goal: `src/llm/pricing.ts` with a dated table of `Pricing` per provider and model (`asOf` date and a source link per entry), `priceFor(provider, model, overrides?)` returning `Result<Pricing, ForgeError>` (`NOT_FOUND` for an unknown model), and caller overrides that win over the table so stale prices never block a run.
