@@ -167,6 +167,29 @@ describe('priceFor', () => {
     }
   });
 
+  it('refuses an invalid model-level override for a snapshot id and names the key to fix', () => {
+    const overrides = { anthropic: { 'claude-haiku-4-5': { inputPerMTokUsd: -1, outputPerMTokUsd: 4 } } };
+    const result = priceFor('anthropic', 'claude-haiku-4-5-20251001', overrides);
+    assert.ok(!result.ok);
+    assert.equal(result.error.code, 'INVALID_INPUT');
+    assert.equal(result.error.details['model'], 'claude-haiku-4-5-20251001');
+    assert.equal(result.error.details['overrideKey'], 'claude-haiku-4-5');
+  });
+
+  it('returns INVALID_INPUT instead of throwing for malformed override containers', () => {
+    for (const overrides of [null, 'free', 3, [], { anthropic: null }, { anthropic: 'x' }, { anthropic: [] }, { anthropic: 7 }]) {
+      const result = priceFor('anthropic', 'claude-opus-5-5', overrides as unknown as PriceOverrides);
+      assert.ok(!result.ok, JSON.stringify(overrides));
+      assert.equal(result.error.code, 'INVALID_INPUT');
+    }
+  });
+
+  it('ignores a malformed entry for another provider', () => {
+    const result = priceFor('anthropic', 'claude-opus-5-5', { openai: null } as unknown as PriceOverrides);
+    assert.ok(result.ok);
+    assert.equal(result.value.origin, 'table');
+  });
+
   it('copies the override so later changes to the caller object do not leak in', () => {
     const price = { inputPerMTokUsd: 1, outputPerMTokUsd: 2 };
     const result = priceFor('openai', 'm', { openai: { m: price } });

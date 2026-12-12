@@ -87,8 +87,12 @@ const BY_ID: ReadonlyMap<string, ReadonlyMap<string, PriceEntry>> = (() => {
   return byProvider;
 })();
 
-function ownValue<T>(record: Readonly<Record<string, T>> | undefined, key: string): T | undefined {
-  return record !== undefined && Object.hasOwn(record, key) ? record[key] : undefined;
+function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function ownValue(record: Readonly<Record<string, unknown>>, key: string): unknown {
+  return Object.hasOwn(record, key) ? record[key] : undefined;
 }
 
 function isPrice(value: unknown): value is number {
@@ -99,31 +103,52 @@ function clip(text: string): string {
   return text.length > 100 ? `${text.slice(0, 100)}…` : text;
 }
 
-function fromOverride(price: unknown, provider: string, model: string): Result<ModelPrice, ForgeError> {
-  const candidate = (typeof price === 'object' && price !== null ? price : {}) as Partial<Pricing>;
+function invalidOverride(message: string, details: Record<string, string>): Result<never, ForgeError> {
+  return err(new ForgeError('INVALID_INPUT', message, { details }));
+}
+
+/** Validates the override found under `key`, which is `model` or the table model a snapshot belongs to. */
+function fromOverride(price: unknown, provider: string, model: string, key: string): Result<ModelPrice, ForgeError> {
+  const candidate = (isRecord(price) ? price : {}) as Partial<Pricing>;
   const { inputPerMTokUsd, outputPerMTokUsd } = candidate;
   if (!isPrice(inputPerMTokUsd) || !isPrice(outputPerMTokUsd)) {
-    return err(new ForgeError('INVALID_INPUT', 'price override needs finite, non-negative inputPerMTokUsd and outputPerMTokUsd', {
-      details: { provider: clip(provider), model: clip(model) },
-    }));
+    return invalidOverride('price override needs finite, non-negative inputPerMTokUsd and outputPerMTokUsd', {
+      provider: clip(provider), model: clip(model), overrideKey: clip(key),
+    });
   }
   return ok({ inputPerMTokUsd, outputPerMTokUsd, origin: 'override' });
+}
+
+/** The override result for `model`, or undefined when no override applies. */
+function lookupOverride(overrides: unknown, provider: string, model: string, entry: PriceEntry | undefined): Result<ModelPrice, ForgeError> | undefined {
+  if (!isRecord(overrides)) {
+    return invalidOverride('price overrides must be an object keyed by provider', { provider: clip(provider), model: clip(model) });
+  }
+  const forProvider = ownValue(overrides, provider);
+  if (forProvider === undefined) return undefined;
+  if (!isRecord(forProvider)) {
+    return invalidOverride('price overrides for a provider must be an object keyed by model', { provider: clip(provider), model: clip(model) });
+  }
+  const keys = entry !== undefined && entry.model !== model ? [model, entry.model] : [model];
+  for (const key of keys) {
+    const price = ownValue(forProvider, key);
+    if (price !== undefined) return fromOverride(price, provider, model, key);
+  }
+  return undefined;
 }
 
 /**
  * Price of `model` from `provider`. An override for the exact ID wins, then an override
  * for the table model a snapshot ID belongs to, then the table. IDs match exactly
  * (case and whitespace count). Returns `NOT_FOUND` when nothing matches and
- * `INVALID_INPUT` when the matching override is not a valid price.
+ * `INVALID_INPUT` when the matching override is not a valid price, or when `overrides`
+ * or the provider's entry in it is not an object.
  */
 export function priceFor(provider: string, model: string, overrides?: PriceOverrides): Result<ModelPrice, ForgeError> {
   const entry = BY_ID.get(provider)?.get(model);
-  const forProvider = ownValue(overrides, provider);
-  const exact = ownValue(forProvider, model);
-  if (exact !== undefined) return fromOverride(exact, provider, model);
-  if (entry !== undefined && entry.model !== model) {
-    const forModel = ownValue(forProvider, entry.model);
-    if (forModel !== undefined) return fromOverride(forModel, provider, model);
+  if (overrides !== undefined) {
+    const fromCaller = lookupOverride(overrides, provider, model, entry);
+    if (fromCaller !== undefined) return fromCaller;
   }
   if (entry !== undefined) {
     return ok({ inputPerMTokUsd: entry.inputPerMTokUsd, outputPerMTokUsd: entry.outputPerMTokUsd, origin: 'table', asOf: entry.asOf });
