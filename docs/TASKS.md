@@ -189,3 +189,63 @@ Status values: `todo`, `review (PR #n)`, `done (PR #n)`, `blocked: <reason>`. Si
 - Depends on: FC-022, FC-023, FC-024, FC-025
 - Goal: `createProvider(config, { http, clock })` that validates `{ provider: 'anthropic' | 'openai-compatible', model, apiKeyEnv, baseUrl?, budget?, cache? }` with the schema module, reads the key from the named environment variable, and composes adapter, cache and budget in the documented order. README section on choosing and wiring a provider; CHANGELOG entries for M3.
 - Acceptance: tests for each provider, a missing key variable (error names the variable, never a value) and an invalid config; README example is run by the examples test.
+
+## M4 Sandboxes (target 28 Feb 2027)
+
+Untrusted code (PR heads, repro commands, upgrade fixes) runs here. Every runner keeps the M1 rules: no shell, an empty environment by default, timeouts, output caps.
+
+### FC-027 Docker run arguments from a sandbox policy
+- Status: todo
+- Size: S
+- Depends on: FC-012
+- Goal: `src/sandbox/docker-args.ts`: `dockerRunArgs(spec)` turns `{ image, command, args, cwd, env, policy }` into the `docker run` argument list with no I/O. Defaults: `--rm`, `--network none`, `--read-only`, `--tmpfs /tmp` (size-capped), `--cap-drop ALL`, `--security-opt no-new-privileges`, `--pids-limit`, `--memory` and `--memory-swap` equal, `--cpus`, a non-root `--user`, the work directory mounted at `/work` (read-only unless `writable: true`) and `--workdir /work`, a unique `--name`, and each env entry as `--env NAME` with the value passed through the child's environment, never on the command line. Never emits `--privileged`, `--pid host`, `--ipc host`, a Docker socket mount or a host network. The image must be pinned by digest (`name@sha256:<64 hex>`) unless `allowTags: true`.
+- Acceptance: table-driven tests for the default policy, each override, rejected images (tag without `allowTags`, bad digest, option-looking names like `--privileged`), env names that are not `[A-Z_][A-Z0-9_]*`, a relative `cwd`, and that no env value ever appears in the argument list.
+
+### FC-028 Docker runner
+- Status: todo
+- Size: M
+- Depends on: FC-027
+- Goal: `src/sandbox/docker.ts`: `createDockerRunner({ image, policy, docker?, local? })` implements `Runner` by starting `docker run` with the FC-027 arguments through the local runner (FC-012), so output caps and the scrubbed environment carry over. The run's `timeoutMs` stops the container with `docker kill <name>` (the CLI process dying does not stop the container), a pull is never implicit (`--pull never`; a missing image is `NOT_FOUND` naming the image), and Docker's own exit codes 125–127 are reported as start failures, not command exits. `RunOptions` gains `network?: 'none' | 'default'` (default `'none'`; the local runner refuses `'none'` with `INVALID_INPUT` since it cannot enforce it).
+- Acceptance: tests with a fake `Runner` that records the docker calls: a normal run, a timeout followed by `docker kill`, a missing image, exit 125, env values absent from the arguments, and the local runner refusing `network: 'none'`. An integration test that runs `alpine` by digest is skipped with a reason when `docker` is not on `PATH`.
+
+### FC-029 Run limits across a job
+- Status: todo
+- Size: S
+- Depends on: FC-012
+- Goal: `src/sandbox/limits.ts`: `withRunLimits(runner, { maxRuns, maxTotalMs, maxOutputBytes, clock })` wraps any `Runner` and keeps a ledger for one job (runs started, wall time, output bytes from `stdoutBytes` + `stderrBytes`). A run that would start past `maxRuns` or after `maxTotalMs` is spent is refused with `BUDGET_EXCEEDED` before the command starts, and each run's `timeoutMs` is cut to the time left. `usage()` returns the ledger, so products can show what a fix or repro cost next to model spend.
+- Acceptance: tests with a fake runner and the fake clock for runs under the limits, the run limit, the time limit cutting a later run's timeout, output bytes counted including truncated output, and concurrent runs that together pass a limit.
+
+### FC-030 Workflow dispatch and run lookups in the REST client
+- Status: todo
+- Size: S
+- Depends on: FC-009
+- Goal: `dispatchWorkflow(ref, workflowFile, gitRef, inputs)` (`POST .../actions/workflows/{file}/dispatches`, never retried except on `RATE_LIMITED`, since a retry could start two runs), `listWorkflowRuns(ref, workflowFile, { event, createdAfter })`, `getWorkflowRun(ref, runId)` and `listRunJobs(ref, runId)` on `GitHubRest`, with schemas for the fields the dispatch runner needs (id, status, conclusion, `display_title`, `html_url`, created time, job steps). Input values must be strings of at most 65,535 characters and at most 25 inputs, GitHub's limits.
+- Acceptance: tests against the fake HTTP client for each call, pagination of runs, the input limits, and a 5xx on dispatch that is not retried.
+
+### FC-031 Actions dispatch runner
+- Status: todo
+- Size: M
+- Depends on: FC-029, FC-030
+- Goal: `src/sandbox/actions.ts`: `createActionsDispatchRunner({ github, repo, workflowFile, ref, clock, pollMs })` runs a job in the repository's own Actions workflow. It dispatches with a fresh correlation id input, finds the run whose `display_title` carries that id (the workflow sets `run-name: sandbox ${{ inputs.correlation_id }}`), polls until it completes or `timeoutMs` passes, and returns the conclusion, per-job and per-step outcomes and the run URL. Inputs are passed as data for the workflow to read from `inputs`, never interpolated into a `run:` line. `docs/actions-runner.md` gives the reusable workflow (no secrets, `permissions: contents: read`, `persist-credentials: false` on checkout) and explains the trust model.
+- Acceptance: tests with the fake HTTP client and fake clock for success, a failed step, a run that never appears (timeout naming the correlation id), a run belonging to another correlation id ignored, and polling backing off on `RATE_LIMITED`; a test checks the documented workflow passes inputs through `env:` only.
+
+### FC-032 Safe zip reader
+- Status: todo
+- Size: M
+- Depends on: FC-001
+- Goal: `src/sandbox/zip.ts`: `readZip(bytes, { maxEntries, maxEntryBytes, maxTotalBytes })` lists and extracts entries from a zip held in memory using the central directory and `node:zlib` `inflateRawSync` with `maxOutputLength`. Supports stored and deflate; rejects encrypted entries, ZIP64 past the limits, entries whose names are absolute, contain `..`, backslashes or NUL, duplicate names, symlinks (from the Unix mode bits), a local header that disagrees with the central directory, and a CRC mismatch. Never writes to disk.
+- Acceptance: table-driven tests with small zips built in the test for each accepted and rejected case, a zip bomb (high ratio) stopped by `maxTotalBytes`, and a truncated archive.
+
+### FC-033 Run artifacts
+- Status: todo
+- Size: M
+- Depends on: FC-028, FC-031, FC-032
+- Goal: runners can return files a command wrote. `RunOptions` gains `collect?: { dir, maxFiles, maxBytes }` (a directory under `cwd`); the local and Docker runners read regular files from it after the run, skipping symlinks and anything resolving outside it, and return them as `artifacts: { path, bytes }[]`. The Actions runner gains `listRunArtifacts` and `downloadArtifact` on the REST client (the download is a redirect to a signed URL on another origin, fetched without the GitHub token) and reads the zip with FC-032.
+- Acceptance: tests for collected files, caps, a symlink and a `../` escape skipped, an empty directory, and an Actions artifact downloaded through the fake HTTP client without the `authorization` header on the redirect.
+
+### FC-034 Sandbox docs and v0.4.0 notes
+- Status: todo
+- Size: S
+- Depends on: FC-028, FC-029, FC-031, FC-033
+- Goal: README section on choosing a runner (local for trusted tooling, Docker for untrusted code on a self-hosted service, Actions dispatch when the repository's own CI should run it), what each one isolates and what it does not, and an example that composes `withRunLimits` with the Docker runner; CHANGELOG entries for M4 and the version bump for v0.4.0.
+- Acceptance: the README example is run by the examples test (with a fake runner in place of Docker); CHANGELOG has a dated `[0.4.0]` section.
