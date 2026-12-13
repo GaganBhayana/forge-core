@@ -1,3 +1,4 @@
+import { inspect } from 'node:util';
 import type { HttpClient, HttpResponse } from '../http/client.ts';
 import { array, nullable, number, object, optional, parse, string } from '../schema/schema.ts';
 import { systemClock, type Clock } from '../util/clock.ts';
@@ -212,17 +213,18 @@ function retryAfter(header: string | undefined, nowMs: number): number | undefin
 }
 
 /**
- * A transport error as is, or, when a custom client quoted the key in its message or
- * details, a copy with the key scrubbed from the message and no details or cause.
+ * A transport error as is, or, when a custom client quoted the key in its message,
+ * details or cause (which `console.error` and `util.inspect` print), a copy with the key
+ * scrubbed from the message and no details or cause.
  */
 function withoutKey(error: ForgeError, apiKey: string, scrub: (text: string) => string): ForgeError {
-  let detailsText: string;
+  let attached: string;
   try {
-    detailsText = JSON.stringify(error.details) ?? '';
+    attached = `${JSON.stringify(error.details) ?? ''}\n${error.cause === undefined ? '' : inspect(error.cause, { depth: 8 })}`;
   } catch {
-    detailsText = apiKey;
+    attached = apiKey;
   }
-  if (!error.message.includes(apiKey) && !detailsText.includes(apiKey)) return error;
+  if (!error.message.includes(apiKey) && !attached.includes(apiKey)) return error;
   const { code, retryAfterMs } = error;
   return new ForgeError(code, scrub(error.message), { ...(retryAfterMs === undefined ? {} : { retryAfterMs }) });
 }

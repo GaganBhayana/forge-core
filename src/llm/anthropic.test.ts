@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { inspect } from 'node:util';
 import { FakeHttpClient, jsonResponse } from '../http/fake.ts';
 import type { HttpResponse } from '../http/client.ts';
 import { FakeClock } from '../util/clock.ts';
@@ -196,6 +197,23 @@ describe('createAnthropicProvider', () => {
     }
   });
 
+  it('drops a cause that quotes the key, even when the message and details are clean', async () => {
+    const wrapped = new ForgeError('UPSTREAM', 'request failed', {
+      details: { attempt: 1 },
+      cause: new Error('lower layer', { cause: new Error(`sent x-api-key ${KEY}`) }),
+      retryAfterMs: 5,
+    });
+    const { llm } = provider([wrapped]);
+    const result = await llm.complete(request);
+    assert.ok(!result.ok);
+    assert.notEqual(result.error, wrapped);
+    assert.equal(result.error.code, 'UPSTREAM');
+    assert.equal(result.error.message, 'request failed');
+    assert.equal(result.error.cause, undefined);
+    assert.equal(result.error.retryAfterMs, 5);
+    assert.ok(!inspect(result.error).includes('TESTKEY'));
+  });
+
   it('passes transport errors through unchanged', async () => {
     const timeout = new ForgeError('TIMEOUT', 'POST https://api.anthropic.com/v1/messages: no response within 30000 ms');
     const { llm } = provider([timeout]);
@@ -275,9 +293,23 @@ describe('createAnthropicProvider', () => {
     await proxy.llm.complete(request);
     assert.equal(proxy.http.requests[0]!.url, 'https://gateway.example/anthropic/v1/messages');
 
-    const local = provider([fixture('anthropic-success')], { baseUrl: 'http://localhost:8080' });
-    await local.llm.complete(request);
-    assert.equal(local.http.requests[0]!.url, 'http://localhost:8080/v1/messages');
+    const loopback: [string, string][] = [
+      ['http://localhost:8080', 'http://localhost:8080/v1/messages'],
+      ['http://127.0.0.1', 'http://127.0.0.1/v1/messages'],
+      ['http://[::1]:8080/', 'http://[::1]:8080/v1/messages'],
+    ];
+    for (const [baseUrl, url] of loopback) {
+      const local = provider([fixture('anthropic-success')], { baseUrl });
+      await local.llm.complete(request);
+      assert.equal(local.http.requests[0]!.url, url);
+    }
+  });
+
+  it('allows http only on an exact loopback host', () => {
+    const http = new FakeHttpClient([]);
+    for (const baseUrl of ['http://localhost.evil.example', 'http://127.0.0.1.nip.io', 'http://evil.example/localhost', 'http://127.0.0.2']) {
+      assert.throws(() => createAnthropicProvider({ http, apiKey: KEY, model: 'claude-sonnet-5-5', baseUrl }), /https/, baseUrl);
+    }
   });
 
   it('throws for invalid options without quoting the key', () => {
