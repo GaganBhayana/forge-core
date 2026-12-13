@@ -156,7 +156,7 @@ Status values: `todo`, `review (PR #n)`, `done (PR #n)`, `blocked: <reason>`. Si
 - Acceptance: tests for a known model, an unknown model, an override and that every table entry has positive prices and an `asOf` date.
 
 ### FC-022 Anthropic Messages adapter
-- Status: todo
+- Status: done (PR #24)
 - Size: M
 - Depends on: FC-009, FC-021
 - Goal: `src/llm/anthropic.ts`: `createAnthropicProvider({ http, apiKey, model, baseUrl?, pricing? })` implementing `LlmProvider` over `HttpClient` with `POST /v1/messages`, the `x-api-key` and `anthropic-version` headers, `system`, `messages` and `max_tokens` mapped from the request, text blocks joined, usage and cost filled from the response and `priceFor`. Maps 400 to `INVALID_INPUT`, 401/403 to `UNAUTHORIZED`, 429 to `RATE_LIMITED` with the `retry-after` hint, 529 and 5xx to `UPSTREAM`. The key never appears in errors or logs.

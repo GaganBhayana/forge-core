@@ -1,0 +1,5 @@
+{
+  "status": 403,
+  "headers": { "content-type": "application/json", "request-id": "req_011CXerr403" },
+  "body": { "type": "error", "error": { "type": "permission_error", "message": "Your API key does not have permission to use the specified resource." }, "request_id": "req_011CXerr403" }
+}
