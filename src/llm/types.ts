@@ -37,6 +37,8 @@ export interface Completion {
   readonly usage: Usage;
   /** What the call cost, in US dollars. */
   readonly costUsd: number;
+  /** Why the model stopped, as the provider names it (for example `end_turn`, `max_tokens` or `refusal`), when it says. */
+  readonly stopReason?: string;
 }
 
 /**
