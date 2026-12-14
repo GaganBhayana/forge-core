@@ -4,6 +4,10 @@ All notable changes to forge-core are listed here. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+### Added
+
+- `llm`: `createOpenAiCompatibleProvider({ http, apiKey, model, baseUrl, pricing?, maxTokensField?, clock? })` is an `LlmProvider` for OpenAI-style chat completions (`POST {baseUrl}/chat/completions`) over any `HttpClient`, for OpenAI and compatible servers such as vLLM, Ollama or a gateway. It sends a bearer token, the system prompt as the first message and, when `json` is set, `response_format: { type: 'json_object' }` plus a JSON-only system line. The output limit goes in `max_completion_tokens` on `api.openai.com` and in `max_tokens` elsewhere, unless `maxTokensField` says otherwise. A refusal or an empty `choices` array returns empty `text` with usage and cost still counted (`stopReason` is `refusal` or the `finish_reason`). Cost comes from `pricing` or the `openai` price rows, and an unpriced model is refused before anything is sent. Errors map as in the Anthropic adapter, with the error type and code, the `x-request-id` and a clipped, cleaned API message in `details` and the `retry-after-ms` or `retry-after` hint on 429 and 5xx. The API key never appears in an error. `baseUrl` is required and must be https (http only on loopback).
+
 ## [0.2.0] - 2026-12-13
 
 The M2 GitHub App kit (FC-014 to FC-020): everything a product needs to run as a GitHub App. It also ships the first two M3 model-layer pieces, the price table (FC-021) and the Anthropic adapter (FC-022), merged before the tag.
