@@ -163,7 +163,7 @@ Status values: `todo`, `review (PR #n)`, `done (PR #n)`, `blocked: <reason>`. Si
 - Acceptance: tests against the fake HTTP client with recorded response fixtures in `test/fixtures/llm/` for success, each error class, a response with no text block and that the key is absent from every error message.
 
 ### FC-023 OpenAI-compatible chat completions adapter
-- Status: review
+- Status: review (PR #27)
 - Size: M
 - Depends on: FC-009, FC-021
 - Goal: `src/llm/openai-compatible.ts`: `createOpenAiCompatibleProvider({ http, apiKey, model, baseUrl, pricing? })` over `POST {baseUrl}/chat/completions` with a bearer token, the system prompt sent as the first message, `response_format: { type: 'json_object' }` when `json` is set, usage and cost from the response, and the same error mapping as FC-022. `baseUrl` must be `https:` (or `http://localhost` for tests).
