@@ -39,12 +39,13 @@ export interface OpenAiCompatibleProviderOptions {
 
 const API = 'OpenAI-compatible API';
 const NAME_PATTERN = /^[A-Za-z][\w.-]{0,63}$/;
+const QUOTA = 'insufficient_quota';
 
+// `content` is read by contentText: a string, or an array of content parts.
 const responseSchema = object({
   model: optional(string({ min: 1, max: 200 })),
   choices: array(object({
     message: optional(nullable(object({
-      content: optional(nullable(string())),
       refusal: optional(nullable(string())),
     }))),
     finish_reason: optional(nullable(string())),
@@ -54,6 +55,8 @@ const responseSchema = object({
     completion_tokens: number({ int: true, min: 0 }),
   }),
 });
+
+const partsSchema = array(object({ type: string({ min: 1, max: 100 }), text: optional(string()) }));
 
 /**
  * An {@link LlmProvider} for OpenAI-style chat completions (`POST {baseUrl}/chat/completions`),
@@ -67,8 +70,10 @@ const responseSchema = object({
  * cost comes from it. Cost comes from `pricing` or the `openai` rows of {@link priceFor}; a
  * model with no price fails with `NOT_FOUND` before anything is sent. HTTP errors map as for
  * the Anthropic adapter: `INVALID_INPUT` (400 and other 4xx), `NOT_FOUND` (404),
- * `UNAUTHORIZED` (401, 403), `RATE_LIMITED` (429, with the `retry-after-ms` or `retry-after`
- * hint) and `UPSTREAM` (5xx, redirects, malformed answers). The API key never appears in an
+ * `UNAUTHORIZED` (401, 403, and a 429 with `insufficient_quota`, which retrying cannot fix),
+ * `RATE_LIMITED` (other 429s, with the `retry-after-ms` or `retry-after` hint) and `UPSTREAM`
+ * (5xx, redirects, malformed answers). `content` may be a string or an array of content
+ * parts, whose `text` parts are joined. The API key never appears in an
  * error. Throws only for invalid options.
  */
 export function createOpenAiCompatibleProvider(options: OpenAiCompatibleProviderOptions): LlmProvider {
@@ -140,12 +145,19 @@ function readCompletion(response: HttpResponse, model: string, price: ModelPrice
   const { choices, usage } = parsed.value;
   const choice = choices[0];
   const message = choice?.message ?? undefined;
-  const refused = typeof message?.refusal === 'string' && message.refusal !== '' && !message.content;
+  const raw = (json as { choices: { message?: { content?: unknown } | null }[] }).choices[0]?.message?.content;
+  const content = contentText(raw);
+  if (content === undefined) {
+    return err(new ForgeError('UPSTREAM', `${API} answer has an unexpected shape`, {
+      details: { ...details(response), issues: ['choices[0].message.content: expected a string or an array of content parts'] },
+    }));
+  }
+  const refused = typeof message?.refusal === 'string' && message.refusal !== '' && content === '';
   const reason = refused ? 'refusal' : safeName(choice?.finish_reason, /^[a-z_]{1,40}$/);
   // prompt_tokens already includes cached prompt tokens and completion_tokens any reasoning tokens.
   const totals = { inputTokens: usage.prompt_tokens, outputTokens: usage.completion_tokens };
   return ok({
-    text: refused ? '' : message?.content ?? '',
+    text: content,
     model: safeName(parsed.value.model, /^[\x21-\x7e]+$/) ?? model,
     usage: totals,
     costUsd: costOf(totals, price),
@@ -153,11 +165,29 @@ function readCompletion(response: HttpResponse, model: string, price: ModelPrice
   });
 }
 
+/**
+ * The text of a message's `content`: the string itself, or the `text` parts of a content-part
+ * array joined, skipping other parts (Mistral's reasoning models send `thinking` parts first).
+ * Empty for a missing or null content; `undefined` when it is neither.
+ */
+function contentText(content: unknown): string | undefined {
+  if (content === undefined || content === null) return '';
+  if (typeof content === 'string') return content;
+  const parts = parse(partsSchema, content, { maxIssues: 1 });
+  if (!parts.ok) return undefined;
+  return parts.value.flatMap((part) => (part.type === 'text' && part.text !== undefined ? [part.text] : [])).join('');
+}
+
 /** Maps a non-2xx answer to a `ForgeError` that names the status, the API's error type and code and its message, clipped and without the key. */
 function errorFromResponse(response: HttpResponse, nowMs: number, scrub: (text: string) => string): ForgeError {
   const info = { ...details(response), ...readApiError(response.body, scrub) };
+  if (response.status === 429 && (info.errorType === QUOTA || info.errorCode === QUOTA)) {
+    // OpenAI answers 429 when the account is out of credit: retrying cannot help, so it is not RATE_LIMITED.
+    return new ForgeError('UNAUTHORIZED', `${API} returned 429 (${QUOTA})`, { details: info });
+  }
   const ms = response.headers['retry-after-ms']?.trim();
-  const retryAfterMs = ms !== undefined && /^\d{1,9}$/.test(ms) ? Number(ms) : retryAfter(response.headers['retry-after'], nowMs);
+  // The official SDKs read retry-after-ms as a float, so a fraction is rounded up rather than ignored.
+  const retryAfterMs = ms !== undefined && /^\d{1,9}(?:\.\d{1,6})?$/.test(ms) ? Math.ceil(Number(ms)) : retryAfter(response.headers['retry-after'], nowMs);
   return errorForStatus(API, response.status, info, retryAfterMs);
 }
 

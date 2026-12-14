@@ -173,6 +173,75 @@ describe('createOpenAiCompatibleProvider', () => {
     });
   }
 
+  it('joins the text parts of a content-part array and skips the others', async () => {
+    const usage = { prompt_tokens: 30, completion_tokens: 20 };
+    const { llm } = provider([
+      jsonResponse(200, {
+        model: 'magistral-medium-2509',
+        choices: [{
+          message: {
+            role: 'assistant',
+            content: [
+              { type: 'thinking', thinking: [{ type: 'text', text: 'Let me think.' }] },
+              { type: 'text', text: 'The PR ' },
+              { type: 'image_url', image_url: { url: 'https://example.com/a.png' } },
+              { type: 'text', text: 'fixes retries.' },
+            ],
+          },
+          finish_reason: 'stop',
+        }],
+        usage,
+      }),
+      jsonResponse(200, { choices: [{ message: { content: [{ type: 'thinking', thinking: [] }], refusal: 'No.' }, finish_reason: 'stop' }], usage }),
+    ], { pricing: { inputPerMTokUsd: 2, outputPerMTokUsd: 5 } });
+    const first = await llm.complete(request);
+    assert.ok(first.ok);
+    assert.equal(first.value.text, 'The PR fixes retries.');
+    assert.equal(first.value.stopReason, 'stop');
+    assert.equal(first.value.costUsd, (30 * 2 + 20 * 5) / 1_000_000);
+
+    const second = await llm.complete(request);
+    assert.ok(second.ok);
+    assert.equal(second.value.text, '');
+    assert.equal(second.value.stopReason, 'refusal');
+  });
+
+  it('maps a 429 for an exhausted quota to UNAUTHORIZED, which is not retried', async () => {
+    const quota = { message: 'You exceeded your current quota, please check your plan and billing details.', type: 'insufficient_quota', param: null, code: 'insufficient_quota' };
+    const { llm } = provider([
+      { ...jsonResponse(429, { error: quota }), headers: { 'retry-after': '20', 'x-request-id': 'req_quota' } },
+      jsonResponse(429, { error: { ...quota, type: 'requests' } }),
+      jsonResponse(429, { error: { ...quota, code: null } }),
+    ]);
+    for (let i = 0; i < 3; i++) {
+      const result = await llm.complete(request);
+      assert.ok(!result.ok);
+      assert.equal(result.error.code, 'UNAUTHORIZED', `reply ${i}`);
+      assert.equal(result.error.retryable, false);
+      assert.equal(result.error.retryAfterMs, undefined);
+      assert.equal(result.error.message, 'OpenAI-compatible API returned 429 (insufficient_quota)');
+      assert.equal(result.error.details['status'], 429);
+      if (i === 0) assert.equal(result.error.details['requestId'], 'req_quota');
+    }
+  });
+
+  it('rounds a fractional retry-after-ms up', async () => {
+    const limited = fixture('openai-error-429');
+    const { llm } = provider([
+      { ...limited, headers: { ...limited.headers, 'retry-after-ms': '1500.25' } },
+      { ...limited, headers: { ...limited.headers, 'retry-after-ms': '1e3' } },
+      { ...limited, headers: { ...limited.headers, 'retry-after-ms': '-5' } },
+    ]);
+    const first = await llm.complete(request);
+    assert.ok(!first.ok);
+    assert.equal(first.error.retryAfterMs, 1501);
+    for (let i = 0; i < 2; i++) {
+      const next = await llm.complete(request);
+      assert.ok(!next.ok);
+      assert.equal(next.error.retryAfterMs, 17_000, 'falls back to retry-after');
+    }
+  });
+
   it('prefers retry-after-ms, and reads a retry-after date against the clock', async () => {
     const clock = new FakeClock({ start: Date.parse('2026-12-14T04:00:00Z') });
     const limited = fixture('openai-error-429');
@@ -279,9 +348,11 @@ describe('createOpenAiCompatibleProvider', () => {
       jsonResponse(200, { choices: [{ message: { content: 'a' } }] }),
       jsonResponse(200, { choices: [{ message: { content: 'a' } }], usage: { prompt_tokens: -1, completion_tokens: 1 } }),
       jsonResponse(200, { choices: 'a', usage: { prompt_tokens: 1, completion_tokens: 1 } }),
-      jsonResponse(200, { choices: [{ message: { content: [{ type: 'text', text: 'a' }] } }], usage: { prompt_tokens: 1, completion_tokens: 1 } }),
+      jsonResponse(200, { choices: [{ message: { content: 3 } }], usage: { prompt_tokens: 1, completion_tokens: 1 } }),
+      jsonResponse(200, { choices: [{ message: { content: [{ type: 'text', text: 3 }] } }], usage: { prompt_tokens: 1, completion_tokens: 1 } }),
+      jsonResponse(200, { choices: [{ message: { content: ['a'] } }], usage: { prompt_tokens: 1, completion_tokens: 1 } }),
     ]);
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < 8; i++) {
       const result = await llm.complete(request);
       assert.ok(!result.ok);
       assert.equal(result.error.code, 'UPSTREAM', `reply ${i}`);
