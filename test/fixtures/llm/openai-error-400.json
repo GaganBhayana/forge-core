@@ -1,0 +1,15 @@
+{
+  "status": 400,
+  "headers": {
+    "content-type": "application/json",
+    "x-request-id": "req_err400"
+  },
+  "body": {
+    "error": {
+      "message": "Invalid value for 'messages[1].role': expected one of 'system', 'assistant', 'user'.",
+      "type": "invalid_request_error",
+      "param": "messages[1].role",
+      "code": "invalid_value"
+    }
+  }
+}

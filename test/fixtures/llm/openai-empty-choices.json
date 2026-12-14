@@ -1,0 +1,19 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json",
+    "x-request-id": "req_5c1e3a7b9d2f4068a1c3e5b7d9f0a2c4"
+  },
+  "body": {
+    "id": "chatcmpl-CXempty0123456789abcd",
+    "object": "chat.completion",
+    "created": 1797220020,
+    "model": "gpt-4.1-mini-2025-04-14",
+    "choices": [],
+    "usage": {
+      "prompt_tokens": 40,
+      "completion_tokens": 0,
+      "total_tokens": 40
+    }
+  }
+}
