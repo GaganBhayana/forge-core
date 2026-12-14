@@ -1,0 +1,30 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json",
+    "x-request-id": "req_0b8d6f4a2c9e1735d7f0b2a4c6e8d0f1"
+  },
+  "body": {
+    "id": "chatcmpl-CXjson0123456789abcdef",
+    "object": "chat.completion",
+    "created": 1797220010,
+    "model": "gpt-4.1-mini-2025-04-14",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "{\"verdict\":\"review-now\",\"reasons\":[\"fixes a linked issue\",\"adds a test\"]}",
+          "refusal": null
+        },
+        "logprobs": null,
+        "finish_reason": "stop"
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 420,
+      "completion_tokens": 24,
+      "total_tokens": 444
+    }
+  }
+}

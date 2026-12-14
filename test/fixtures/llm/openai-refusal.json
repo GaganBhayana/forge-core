@@ -1,0 +1,30 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json",
+    "x-request-id": "req_9e7c5a3f1d8b6042c4a2e0f8d6b4c2a0"
+  },
+  "body": {
+    "id": "chatcmpl-CXrefuse0123456789abc",
+    "object": "chat.completion",
+    "created": 1797220030,
+    "model": "gpt-4.1-mini-2025-04-14",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": null,
+          "refusal": "I can't help with that request."
+        },
+        "logprobs": null,
+        "finish_reason": "stop"
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 40,
+      "completion_tokens": 2,
+      "total_tokens": 42
+    }
+  }
+}
