@@ -170,7 +170,7 @@ Status values: `todo`, `review (PR #n)`, `done (PR #n)`, `blocked: <reason>`. Si
 - Acceptance: fixture tests for success, JSON mode, an empty `choices` array, each error class, a rejected non-https base URL and that the key is absent from every error message.
 
 ### FC-024 Structured JSON output with validation and repair
-- Status: todo
+- Status: review
 - Size: M
 - Depends on: FC-004, FC-011
 - Goal: `src/llm/json.ts`: `completeJson(provider, request, schema, { maxRepairs = 1 })` sets `json`, extracts the JSON value (a bare value or one fenced code block), parses it and validates it with `parse(schema, …)`. On failure it sends a repair turn quoting the schema issues and the bad output through `asUntrustedData`, up to `maxRepairs` times, and returns `INVALID_INPUT` with the last issues if it never validates. Usage and cost of every attempt are summed in the result.
