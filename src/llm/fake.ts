@@ -3,8 +3,11 @@ import { err, ok, type Result } from '../util/result.ts';
 import { estimateInputTokens } from './budget.ts';
 import { costOf, type Completion, type CompletionRequest, type LlmProvider, type Pricing, type Usage } from './types.ts';
 
-/** What a fake answers with: plain text, text with explicit usage, or an error. */
-export type FakeLlmReply = string | { readonly text: string; readonly usage?: Usage; readonly costUsd?: number } | ForgeError;
+/** What a fake answers with: plain text, text with explicit usage, cost or stop reason, or an error. */
+export type FakeLlmReply =
+  | string
+  | { readonly text: string; readonly usage?: Usage; readonly costUsd?: number; readonly stopReason?: string }
+  | ForgeError;
 
 /** Decides the reply for a request. */
 export type FakeLlmHandler = (request: CompletionRequest, index: number) => FakeLlmReply | Promise<FakeLlmReply>;
@@ -58,6 +61,7 @@ export class FakeLlmProvider implements LlmProvider {
       outputTokens: Math.ceil(text.length / 4),
     };
     const costUsd = (typeof reply === 'string' ? undefined : reply.costUsd) ?? costOf(usage, this.#pricing);
-    return ok({ text, model: this.#model, usage, costUsd });
+    const stopReason = typeof reply === 'string' ? undefined : reply.stopReason;
+    return ok({ text, model: this.#model, usage, costUsd, ...(stopReason === undefined ? {} : { stopReason }) });
   }
 }

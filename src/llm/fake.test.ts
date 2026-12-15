@@ -21,6 +21,15 @@ describe('FakeLlmProvider', () => {
     assert.deepEqual(fake.requests, [request]);
   });
 
+  it('reports a stop reason only when the reply gives one', async () => {
+    const fake = new FakeLlmProvider([{ text: '{"a":', stopReason: 'max_tokens' }, { text: 'done' }]);
+    const cut = await fake.complete({ messages: [], maxTokens: 1 });
+    const plain = await fake.complete({ messages: [], maxTokens: 1 });
+    assert.ok(cut.ok && plain.ok);
+    assert.equal(cut.value.stopReason, 'max_tokens');
+    assert.ok(!('stopReason' in plain.value));
+  });
+
   it('returns a queued ForgeError as a failure', async () => {
     const fake = new FakeLlmProvider([new ForgeError('TIMEOUT', 'too slow')]);
     const result = await fake.complete({ messages: [], maxTokens: 1 });
