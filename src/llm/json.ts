@@ -2,7 +2,7 @@ import { parse, type Schema, type SchemaIssueCode } from '../schema/schema.ts';
 import { ForgeError } from '../util/errors.ts';
 import { err, ok, type Result } from '../util/result.ts';
 import { UNTRUSTED_DATA_SYSTEM_NOTE, asUntrustedData } from './guard.ts';
-import type { CompletionRequest, LlmProvider, Message, Usage } from './types.ts';
+import type { Completion, CompletionRequest, LlmProvider, Message, Usage } from './types.ts';
 
 /** Options for {@link completeJson}. */
 export interface CompleteJsonOptions {
@@ -10,9 +10,13 @@ export interface CompleteJsonOptions {
   readonly maxRepairs?: number;
 }
 
-/** One reason an answer was rejected: a schema issue, or `invalid_json` when no JSON value could be read. */
+/**
+ * One reason an answer was rejected: a schema issue, `invalid_json` when no JSON value
+ * could be read, or `truncated` when it could not be read and the model stopped at the
+ * output token limit (raise `maxTokens` or ask for less).
+ */
 export interface JsonOutputIssue {
-  readonly code: SchemaIssueCode | 'invalid_json';
+  readonly code: SchemaIssueCode | 'invalid_json' | 'truncated';
   /** Path of the bad value, as the schema module formats it; empty for the root. */
   readonly path: string;
   readonly message: string;
@@ -40,6 +44,8 @@ const MAX_QUOTED_ISSUES = 20;
 const MAX_PATH_CHARS = 200;
 const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})[ \t]*[\w+.-]*[ \t]*$/;
 const FENCE_CLOSE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
+/** Stop reasons that mean the answer hit the output token limit (Anthropic, OpenAI). */
+const TOKEN_LIMIT_STOPS: ReadonlySet<string> = new Set(['max_tokens', 'length']);
 
 /** Cuts `text` to `max` UTF-16 units without leaving half a surrogate pair. */
 function clip(text: string, max: number): string {
@@ -87,7 +93,7 @@ function fencedBlocks(text: string): string[] {
  * blocks, an unclosed block or text that does not parse give an `invalid_json` issue.
  */
 export function extractJson(text: string): Result<unknown, JsonOutputIssue> {
-  const trimmed = text.replace(/^﻿/, '').trim();
+  const trimmed = text.replace(/^\uFEFF/, '').trim();
   const whole = parseJson(trimmed);
   if (whole.ok) return ok(whole.value);
   const blocks = fencedBlocks(trimmed);
@@ -99,28 +105,40 @@ export function extractJson(text: string): Result<unknown, JsonOutputIssue> {
   return err({ code: 'invalid_json', path: '', message: 'the answer is not a JSON value or a single fenced JSON code block' });
 }
 
-function check<T>(schema: Schema<T>, text: string): Result<T, JsonOutputIssue[]> {
-  const extracted = extractJson(text);
-  if (!extracted.ok) return err([extracted.error]);
+function check<T>(schema: Schema<T>, completion: Completion, maxTokens: number): Result<T, JsonOutputIssue[]> {
+  const extracted = extractJson(completion.text);
+  if (!extracted.ok) {
+    if (completion.stopReason === undefined || !TOKEN_LIMIT_STOPS.has(completion.stopReason)) return err([extracted.error]);
+    const message = `the answer was cut off at the output token limit (maxTokens ${maxTokens}); reply with a shorter JSON value`;
+    return err([{ code: 'truncated', path: '', message }]);
+  }
   const parsed = parse(schema, extracted.value, { maxIssues: MAX_QUOTED_ISSUES });
   if (parsed.ok) return parsed;
   return err(parsed.error.map((issue) => ({ ...issue, path: clip(issue.path, MAX_PATH_CHARS) })));
 }
 
-/** The user turn that asks for a corrected answer. Issues and answer are both model-derived, so both are fenced. */
-function repairMessage(issues: readonly JsonOutputIssue[], answer: string): Message {
+/** The text that asks for a corrected answer. Issues and answer are both model-derived, so both are fenced. */
+function repairText(issues: readonly JsonOutputIssue[], answer: string): string {
   const listed = issues.map((issue) => `- ${issue.path === '' ? '(root)' : issue.path}: ${issue.message}`).join('\n');
   const quoted = clip(answer, MAX_QUOTED_ANSWER_CHARS);
   const cut = answer.length > quoted.length ? `\n[answer cut: ${answer.length - quoted.length} more characters]` : '';
-  return {
-    role: 'user',
-    content: [
-      'Your previous answer could not be used. Reply again with only a JSON value that fixes every issue listed below ' +
-        'and still answers the original request. The two blocks below come from the previous attempt.',
-      asUntrustedData('validation issues', listed),
-      asUntrustedData('previous answer', quoted + cut),
-    ].join('\n\n'),
-  };
+  return [
+    'Your previous answer could not be used. Reply again with only a JSON value that fixes every issue listed below ' +
+      'and still answers the original request. The two blocks below come from the previous attempt.',
+    asUntrustedData('validation issues', listed),
+    asUntrustedData('previous answer', quoted + cut),
+  ].join('\n\n');
+}
+
+/**
+ * The original messages with the repair text added to the last user turn, so roles
+ * still alternate (vLLM and Ollama chat templates for Mistral, Gemma or Llama 2 reject
+ * two user turns in a row). After an assistant turn it is a new user turn.
+ */
+function withRepair(messages: readonly Message[], text: string): Message[] {
+  const last = messages.at(-1);
+  if (last === undefined || last.role !== 'user') return [...messages, { role: 'user', content: text }];
+  return [...messages.slice(0, -1), { role: 'user', content: `${last.content}\n\n${text}` }];
 }
 
 function repairRequest(request: CompletionRequest, issues: readonly JsonOutputIssue[], answer: string): CompletionRequest {
@@ -129,7 +147,7 @@ function repairRequest(request: CompletionRequest, issues: readonly JsonOutputIs
     ...request,
     json: true,
     system: system.includes(UNTRUSTED_DATA_SYSTEM_NOTE) ? system : `${system}${system === '' ? '' : '\n\n'}${UNTRUSTED_DATA_SYSTEM_NOTE}`,
-    messages: [...request.messages, repairMessage(issues, answer)],
+    messages: withRepair(request.messages, repairText(issues, answer)),
   };
 }
 
@@ -146,13 +164,15 @@ function withSpend(error: ForgeError, attempts: number, usage: Usage, costUsd: n
 /**
  * Asks `provider` for JSON and validates it with `schema`. The request is sent with
  * `json: true`; the answer may be a bare JSON value or one fenced code block. When it
- * does not parse or validate, a repair turn is appended to the original messages that
+ * does not parse or validate, the repair request adds text to the end of the last user
+ * turn (or a new user turn after an assistant turn), so roles still alternate. The text
  * lists the issues and quotes the bad answer (cut to {@link MAX_QUOTED_ANSWER_CHARS}),
  * both fenced with `asUntrustedData`, and the system prompt gains
- * `UNTRUSTED_DATA_SYSTEM_NOTE`. This repeats up to `maxRepairs` times; each repair
- * is built from the original messages, so the request does not grow. The rejected
- * answer is never replayed as an assistant turn, so the repair is a second user turn
- * in a row (the Anthropic API merges such turns; chat completions accept them).
+ * `UNTRUSTED_DATA_SYSTEM_NOTE`. An answer that does not parse and stopped at the token
+ * limit (`stopReason` `max_tokens` or `length`) gets a `truncated` issue that asks for
+ * a shorter answer. This repeats up to `maxRepairs` times; each repair is built from
+ * the original messages, so the request does not grow, and the rejected answer is
+ * never replayed as an assistant turn.
  *
  * Returns the value with the usage and cost of every attempt summed. If no answer
  * validates, returns `INVALID_INPUT` whose details hold the last `issues`, `attempts`,
@@ -186,7 +206,7 @@ export async function completeJson<T>(
       outputTokens: usage.outputTokens + completion.usage.outputTokens,
     };
     costUsd += completion.costUsd;
-    const checked = check(schema, completion.text);
+    const checked = check(schema, completion, request.maxTokens);
     if (checked.ok) {
       return ok({ value: checked.value, text: completion.text, model: completion.model, attempts, usage, costUsd });
     }
