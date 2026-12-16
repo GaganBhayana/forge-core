@@ -53,16 +53,22 @@ describe('requestCacheKey', () => {
     const two = requestCacheKey('fake', { messages: [{ role: 'user', content: 'a' }, { role: 'user', content: 'b' }], maxTokens: 1 });
     assert.notEqual(split, two);
   });
+
+  it('gives lone surrogates and U+FFFD different keys', () => {
+    const key = (content: string): string => requestCacheKey('fake', { messages: [{ role: 'user', content }], maxTokens: 1 });
+    const keys = new Set([key('a\uD800'), key('a\uDC00'), key('a\uFFFD')]);
+    assert.equal(keys.size, 3);
+  });
 });
 
 describe('withCache', () => {
   it('rejects invalid options as programmer errors', () => {
     const provider = counting();
     for (const maxEntries of [0, -1, 1.5, Number.NaN]) {
-      assert.throws(() => withCache(provider, { maxEntries, ttlMs: 1000 }), TypeError);
+      assert.throws(() => withCache(provider, { maxEntries, ttlMs: 1000 }), { name: 'RangeError', message: `withCache: maxEntries must be a positive integer, got ${maxEntries}` });
     }
     for (const ttlMs of [0, -1, Number.NaN]) {
-      assert.throws(() => withCache(provider, { maxEntries: 1, ttlMs }), TypeError);
+      assert.throws(() => withCache(provider, { maxEntries: 1, ttlMs }), { name: 'RangeError', message: `withCache: ttlMs must be a positive number, got ${ttlMs}` });
     }
     assert.doesNotThrow(() => withCache(provider, { maxEntries: 1, ttlMs: Infinity }));
   });
@@ -234,10 +240,87 @@ describe('withCache', () => {
     const [a, b] = await Promise.all([first, second]);
     assert.ok(!a.ok && !b.ok);
     assert.equal(b.error.code, 'UPSTREAM');
+    assert.deepEqual(cached.stats(), { hits: 0, misses: 1, entries: 0 });
 
     const third = await cached.complete(ask('q'));
     assert.ok(third.ok);
     assert.equal(third.value.text, 'later');
+  });
+
+  it('rejects every caller that joined a call which throws, and counts no hit', async () => {
+    let boom: (value: string) => void = () => {};
+    let calls = 0;
+    const provider: LlmProvider = {
+      name: 'async-throw',
+      async complete() {
+        calls += 1;
+        await new Promise<string>((resolve) => { boom = resolve; });
+        throw new Error('bug');
+      },
+    };
+    const cached = withCache(provider, { maxEntries: 10, ttlMs: 60_000, clock: new FakeClock() });
+    const first = cached.complete(ask('q'));
+    const second = cached.complete(ask('q'));
+    await new Promise((resolve) => setImmediate(resolve));
+    boom('go');
+    await assert.rejects(first, /bug/);
+    await assert.rejects(second, /bug/);
+    assert.equal(calls, 1);
+    assert.deepEqual(cached.stats(), { hits: 0, misses: 1, entries: 0 });
+  });
+
+  it('does not store a refusal or an empty answer', async () => {
+    const provider = new FakeLlmProvider([
+      { text: '', stopReason: 'refusal' },
+      { text: 'partial', stopReason: 'refusal' },
+      { text: '', stopReason: 'end_turn' },
+      'real answer',
+    ]);
+    const cached = withCache(provider, { maxEntries: 10, ttlMs: 60_000, clock: new FakeClock() });
+    for (const expected of ['', 'partial', '']) {
+      const result = await cached.complete(ask('q'));
+      assert.ok(result.ok);
+      assert.equal(result.value.text, expected);
+      assert.ok(result.value.costUsd >= 0);
+      assert.equal(result.value.cached, undefined);
+      assert.equal(cached.stats().entries, 0);
+    }
+    const real = await cached.complete(ask('q'));
+    assert.ok(real.ok);
+    assert.equal(real.value.text, 'real answer');
+    assert.equal(cached.stats().entries, 1);
+    assert.equal(provider.requests.length, 4);
+  });
+
+  it('clear() forgets calls in flight: their answers are not stored and new calls do not join them', async () => {
+    const releases: Array<(value: string) => void> = [];
+    const provider = new FakeLlmProvider(() => new Promise<string>((resolve) => { releases.push(resolve); }));
+    const cached = withCache(provider, { maxEntries: 10, ttlMs: 60_000, clock: new FakeClock() });
+
+    const before = cached.complete(ask('q'));
+    await new Promise((resolve) => setImmediate(resolve));
+    cached.clear();
+    const after = cached.complete(ask('q'));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(provider.requests.length, 2);
+
+    releases[0]?.('stale');
+    const old = await before;
+    assert.ok(old.ok);
+    assert.equal(old.value.text, 'stale');
+    assert.equal(cached.stats().entries, 0);
+
+    releases[1]?.('fresh');
+    const fresh = await after;
+    assert.ok(fresh.ok);
+    assert.equal(fresh.value.text, 'fresh');
+    assert.equal(fresh.value.cached, undefined);
+
+    const hit = await cached.complete(ask('q'));
+    assert.ok(hit.ok);
+    assert.equal(hit.value.text, 'fresh');
+    assert.equal(hit.value.cached, true);
+    assert.deepEqual(cached.stats(), { hits: 1, misses: 2, entries: 1 });
   });
 
   it('clear() drops stored answers', async () => {
