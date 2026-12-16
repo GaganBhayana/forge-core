@@ -39,6 +39,8 @@ export interface Completion {
   readonly costUsd: number;
   /** Why the model stopped, as the provider names it (for example `end_turn`, `max_tokens` or `refusal`), when it says. */
   readonly stopReason?: string;
+  /** True when the answer came from a cache (see `withCache`); usage and cost are then 0. */
+  readonly cached?: boolean;
 }
 
 /**
