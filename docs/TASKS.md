@@ -177,7 +177,7 @@ Status values: `todo`, `review (PR #n)`, `done (PR #n)`, `blocked: <reason>`. Si
 - Acceptance: tests with the fake provider for valid first try, fenced output, a repair that succeeds, repairs exhausted, non-JSON output and that the repair turn wraps the model's text as untrusted data.
 
 ### FC-025 Response cache keyed by request hash
-- Status: review
+- Status: review (PR #29)
 - Size: S
 - Depends on: FC-003, FC-011
 - Goal: `src/llm/cache.ts`: `withCache(provider, { maxEntries, ttlMs, clock })` wrapping an `LlmProvider`. The key is a SHA-256 of a canonical JSON of the provider name, system, messages, `maxTokens` and `json`. LRU eviction, TTL from the `Clock`, errors never cached, and a cache hit reports `costUsd: 0` so it does not count against a budget when the cache sits inside `withBudget`.
