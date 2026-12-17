@@ -4,7 +4,9 @@ All notable changes to forge-core are listed here. The format follows [Keep a Ch
 
 ## [Unreleased]
 
-The rest of the M3 model layer (FC-023 to FC-026), planned as v0.3.0: an OpenAI-compatible adapter, JSON answers validated with a schema, a response cache and provider setup from config. With the price table and the Anthropic adapter in 0.2.0, this completes M3.
+## [0.3.0] - 2026-12-18
+
+The rest of the M3 model layer (FC-023 to FC-026): an OpenAI-compatible adapter, JSON answers validated with a schema, a response cache and provider setup from config. With the price table and the Anthropic adapter in 0.2.0, this completes M3.
 
 ### Added
 
@@ -50,6 +52,7 @@ First release: the M1 foundations shared by proof, bumpfix, flakehound, tooltrus
 - Package entry points `forge-core`, `forge-core/util`, `/schema`, `/evidence`, `/github`, `/http`, `/llm` and `/sandbox`, built to `dist/` with type declarations by `npm run build` (run on `prepare`).
 - Runnable README examples in `examples/`, checked by a test.
 
-[Unreleased]: https://github.com/GaganBhayana/forge-core/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/GaganBhayana/forge-core/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/GaganBhayana/forge-core/releases/tag/v0.3.0
 [0.2.0]: https://github.com/GaganBhayana/forge-core/releases/tag/v0.2.0
 [0.1.0]: https://github.com/GaganBhayana/forge-core/releases/tag/v0.1.0

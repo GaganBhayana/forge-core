@@ -11,7 +11,7 @@ Shared engine for trustworthy AI-era developer tools: GitHub App kit, sandbox ru
 forge-core is not on npm yet. Products depend on a Git tag; npm runs the `prepare` script, which builds `dist/`:
 
 ```sh
-npm install github:GaganBhayana/forge-core#v0.2.0
+npm install github:GaganBhayana/forge-core#v0.3.0
 ```
 
 ## Entry points

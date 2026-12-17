@@ -40,7 +40,7 @@ forge-core is the shared engine for five tools (proof, bumpfix, flakehound, tool
 | --- | --- | --- |
 | M1 Foundations | 21 Dec 2026 | util, schema, evidence (Markdown + SARIF), github webhooks + REST basics, llm interface + budget + guard, sandbox local runner. Tag v0.1.0 |
 | M2 GitHub App kit | 15 Jan 2027 | App JWT, installation tokens, check runs, review comments, pagination, rate limits, a `createApp()` server with routing per event. Tag v0.2.0 |
-| M3 Model layer | 31 Jan 2027 | Anthropic + OpenAI-compatible adapters, JSON schema outputs with repair, cache, cost tables |
+| M3 Model layer | 31 Jan 2027 | Anthropic + OpenAI-compatible adapters, JSON schema outputs with repair, cache, cost tables. Tag v0.3.0 |
 | M4 Sandboxes | 28 Feb 2027 | Docker runner, Actions dispatch runner, resource accounting, artifacts |
 | M5 Hardening | Mar 2027 onward | Fuzz tests for parsers, docs site, examples, npm publish, v1.0 |
 
@@ -52,4 +52,4 @@ forge-core is the shared engine for five tools (proof, bumpfix, flakehound, tool
 
 ## How products consume it
 
-Until the first npm release, products depend on it through Git: `"forge-core": "github:GaganBhayana/forge-core#v0.2.0"`, and the `prepare` script builds `dist/`. Entry points are `forge-core` plus the subpaths `forge-core/util`, `/schema`, `/evidence`, `/github`, `/http`, `/llm`, `/sandbox`, `/queue` and `/config`; each export maps `types` and `default` to `dist/`. In offline agent sessions, clone forge-core next to the product and symlink it into `node_modules/forge-core`, then either run `tsc -p tsconfig.build.json` in the clone or use the `forge-core-source` condition (`node --conditions=forge-core-source`, and `customConditions` in the product's `tsconfig.json`), which maps every entry point to the TypeScript sources in `src/`. Node resolves the symlink to its real path, so type stripping still applies.
+Until the first npm release, products depend on it through Git: `"forge-core": "github:GaganBhayana/forge-core#v0.3.0"`, and the `prepare` script builds `dist/`. Entry points are `forge-core` plus the subpaths `forge-core/util`, `/schema`, `/evidence`, `/github`, `/http`, `/llm`, `/sandbox`, `/queue` and `/config`; each export maps `types` and `default` to `dist/`. In offline agent sessions, clone forge-core next to the product and symlink it into `node_modules/forge-core`, then either run `tsc -p tsconfig.build.json` in the clone or use the `forge-core-source` condition (`node --conditions=forge-core-source`, and `customConditions` in the product's `tsconfig.json`), which maps every entry point to the TypeScript sources in `src/`. Node resolves the symlink to its real path, so type stripping still applies.
