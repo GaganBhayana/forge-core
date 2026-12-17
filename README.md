@@ -25,7 +25,7 @@ npm install github:GaganBhayana/forge-core#v0.3.0
 | `forge-core/http` | The `HttpClient` interface over `fetch`, and `FakeHttpClient` for tests |
 | `forge-core/evidence` | The finding and report model, Markdown and SARIF 2.1.0 renderers |
 | `forge-core/llm` | The `LlmProvider` interface, the Anthropic Messages adapter (`createAnthropicProvider`), an OpenAI-compatible chat completions adapter (`createOpenAiCompatibleProvider`, for OpenAI and servers such as vLLM, Ollama or a gateway), a dated model price table (`priceFor`) with caller overrides, `completeJson` (JSON answers validated with a schema, with repair turns), `withCache` (repeated requests answered from memory, with LRU eviction and a TTL), `createProvider` (a provider with cache and budget from a config value), a budget ledger, the prompt-injection guard and `FakeLlmProvider` |
-| `forge-core/sandbox` | The `Runner` interface and a local process runner with timeouts, output caps and an empty environment |
+| `forge-core/sandbox` | The `Runner` interface, a local process runner with timeouts, output caps and an empty environment, and `dockerRunArgs`, the locked-down `docker run` argument list for a sandbox policy |
 | `forge-core/queue` | `createMemoryQueue`, an in-process job queue with a concurrency limit, retries with backoff, a dead-letter list and idempotency keys |
 | `forge-core/config` | `parseYaml`, a safe parser for the YAML subset config files use (no anchors, tags, multiple documents or multi-line plain or quoted values; depth, line and size limits; errors with line and column that never quote the file), and `loadConfig`, which parses and validates with a schema |
 
@@ -157,6 +157,8 @@ export async function runNodeVersion(cwd: string): Promise<Result<string, ForgeE
   return ok(run.value.stdout.trim());
 }
 ```
+
+`dockerRunArgs({ image, command, args, cwd, env, policy })` builds the `docker run` arguments for the same kind of run inside a container, with no I/O: no network, a read-only root with a capped `/tmp`, all capabilities dropped, `no-new-privileges`, process, memory and CPU caps, a non-root user and the work directory mounted read-only at `/work` (each loosened only by an explicit `policy` field). The image must be pinned by `sha256` digest unless `policy.allowTags` is set. Environment values never appear in the arguments: each name is passed as `--env=NAME`, and the result's `env` is meant for the `docker` process's own environment.
 
 Run webhook handlers on a queue with retries and a dead-letter list:
 
