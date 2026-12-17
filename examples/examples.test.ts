@@ -6,10 +6,12 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { ForgeError, createLogger, err } from 'forge-core';
 import { signBody } from 'forge-core/github';
+import { FakeHttpClient, jsonResponse } from 'forge-core/http';
 import { FakeLlmProvider } from 'forge-core/llm';
 import { readSettings } from './config.ts';
 import { renderExampleReport } from './evidence.ts';
 import { summarise } from './llm.ts';
+import { providerFromYaml } from './provider.ts';
 import { createQueuedApp } from './queue.ts';
 import { runNodeVersion } from './sandbox.ts';
 import { handleDelivery } from './webhook.ts';
@@ -172,4 +174,34 @@ test('config example reads settings and explains YAML and schema problems', () =
     ok: false,
     error: ['.example.yml: enabled: expected boolean, received string'],
   });
+});
+
+test('provider example wires an adapter, cache and budget from YAML', async () => {
+  const yaml = [
+    'provider: anthropic',
+    'model: claude-sonnet-5-5',
+    'apiKeyEnv: ANTHROPIC_API_KEY',
+    'budget: { maxUsd: 0.5, maxTokens: 200000 }',
+    'cache: { maxEntries: 500, ttlMs: 3600000 }',
+    '',
+  ].join('\n');
+  const http = new FakeHttpClient([
+    jsonResponse(200, { content: [{ type: 'text', text: 'Fixes retries.' }], stop_reason: 'end_turn', usage: { input_tokens: 40, output_tokens: 4 } }),
+  ]);
+  const setup = providerFromYaml(yaml, http, { ANTHROPIC_API_KEY: 'sk-ant-example' });
+  assert.ok(setup.ok);
+  const request = { messages: [{ role: 'user' as const, content: 'Summarise.' }], maxTokens: 100 };
+  assert.equal((await setup.value.provider.complete(request)).ok, true);
+  const again = await setup.value.provider.complete(request);
+  assert.equal(again.ok && again.value.cached, true);
+  assert.equal(http.requests.length, 1);
+  assert.equal(setup.value.ledger?.snapshot().usedTokens, 44);
+});
+
+test('provider example names a missing key variable and reports YAML errors', () => {
+  const missing = providerFromYaml('provider: anthropic\nmodel: claude-sonnet-5-5\napiKeyEnv: ANTHROPIC_API_KEY\n', new FakeHttpClient([]), {});
+  assert.equal(!missing.ok && missing.error.message, 'environment variable ANTHROPIC_API_KEY is not set');
+  const bad = providerFromYaml('provider: &a anthropic\n', new FakeHttpClient([]), {});
+  assert.equal(!bad.ok && bad.error.code, 'INVALID_INPUT');
+  assert.match(!bad.ok ? bad.error.message : '', /^\.forge-llm\.yml:1:/);
 });
