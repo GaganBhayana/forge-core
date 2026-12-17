@@ -184,7 +184,7 @@ Status values: `todo`, `review (PR #n)`, `done (PR #n)`, `blocked: <reason>`. Si
 - Acceptance: tests for hit, miss, TTL expiry with the fake clock, LRU eviction, errors not cached and that key order in the request does not change the hash.
 
 ### FC-026 Provider setup from config, docs and v0.3.0 notes
-- Status: todo
+- Status: review
 - Size: S
 - Depends on: FC-022, FC-023, FC-024, FC-025
 - Goal: `createProvider(config, { http, clock })` that validates `{ provider: 'anthropic' | 'openai-compatible', model, apiKeyEnv, baseUrl?, budget?, cache? }` with the schema module, reads the key from the named environment variable, and composes adapter, cache and budget in the documented order. README section on choosing and wiring a provider; CHANGELOG entries for M3.
