@@ -24,7 +24,7 @@ npm install github:GaganBhayana/forge-core#v0.2.0
 | `forge-core/github` | Webhook signature check, typed event parsing, delivery dedup, a minimal REST client, sticky PR comments, check runs with any number of annotations (`createCheckRun`, `updateCheckRun`), GitHub App JWTs (`createAppJwt`), a cached, single-flight installation token source (`createInstallationTokenCache`) and `createApp`, a `node:http` webhook handler that verifies, dedups and routes deliveries to handlers with an installation-scoped client |
 | `forge-core/http` | The `HttpClient` interface over `fetch`, and `FakeHttpClient` for tests |
 | `forge-core/evidence` | The finding and report model, Markdown and SARIF 2.1.0 renderers |
-| `forge-core/llm` | The `LlmProvider` interface, the Anthropic Messages adapter (`createAnthropicProvider`), an OpenAI-compatible chat completions adapter (`createOpenAiCompatibleProvider`, for OpenAI and servers such as vLLM, Ollama or a gateway), a dated model price table (`priceFor`) with caller overrides, `completeJson` (JSON answers validated with a schema, with repair turns), `withCache` (repeated requests answered from memory, with LRU eviction and a TTL), a budget ledger, the prompt-injection guard and `FakeLlmProvider` |
+| `forge-core/llm` | The `LlmProvider` interface, the Anthropic Messages adapter (`createAnthropicProvider`), an OpenAI-compatible chat completions adapter (`createOpenAiCompatibleProvider`, for OpenAI and servers such as vLLM, Ollama or a gateway), a dated model price table (`priceFor`) with caller overrides, `completeJson` (JSON answers validated with a schema, with repair turns), `withCache` (repeated requests answered from memory, with LRU eviction and a TTL), `createProvider` (a provider with cache and budget from a config value), a budget ledger, the prompt-injection guard and `FakeLlmProvider` |
 | `forge-core/sandbox` | The `Runner` interface and a local process runner with timeouts, output caps and an empty environment |
 | `forge-core/queue` | `createMemoryQueue`, an in-process job queue with a concurrency limit, retries with backoff, a dead-letter list and idempotency keys |
 | `forge-core/config` | `parseYaml`, a safe parser for the YAML subset config files use (no anchors, tags, multiple documents or multi-line plain or quoted values; depth, line and size limits; errors with line and column that never quote the file), and `loadConfig`, which parses and validates with a schema |
@@ -113,6 +113,35 @@ export async function summarise(provider: LlmProvider, prBody: string): Promise<
 }
 ```
 
+Build the provider from a config file, with a response cache and a hard budget (see [Model providers](#model-providers)):
+
+```ts
+// examples/provider.ts
+import { ForgeError, err, type Result } from 'forge-core';
+import { formatYamlError, parseYaml } from 'forge-core/config';
+import { createFetchClient, type HttpClient } from 'forge-core/http';
+import { createProvider, type ProviderSetup } from 'forge-core/llm';
+
+/**
+ * Builds the model provider from a config file such as:
+ *
+ *   provider: anthropic
+ *   model: claude-sonnet-5-5
+ *   apiKeyEnv: ANTHROPIC_API_KEY
+ *   budget: { maxUsd: 0.5, maxTokens: 200000 }
+ *   cache: { maxEntries: 500, ttlMs: 3600000 }
+ */
+export function providerFromYaml(
+  text: string,
+  http: HttpClient = createFetchClient(),
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): Result<ProviderSetup, ForgeError> {
+  const parsed = parseYaml(text);
+  if (!parsed.ok) return err(new ForgeError('INVALID_INPUT', formatYamlError(parsed.error, '.forge-llm.yml')));
+  return createProvider(parsed.value, { http, env });
+}
+```
+
 Run a command without a shell or inherited secrets:
 
 ```ts
@@ -197,6 +226,24 @@ export function readSettings(text: string): Result<Settings, string[]> {
   return err(loaded.error.issues.map((issue) => `.example.yml: ${issue.path || '(root)'}: ${issue.message}`));
 }
 ```
+
+## Model providers
+
+`createProvider(config, { http, clock?, env? })` in `forge-core/llm` turns a config value (usually a block of a product's YAML file) into a ready `LlmProvider`, so products do not wire adapters by hand.
+
+| Key | Required | Meaning |
+| --- | --- | --- |
+| `provider` | yes | `anthropic` for the Anthropic Messages API, or `openai-compatible` for OpenAI and servers that speak its chat completions API (vLLM, Ollama, LiteLLM and other gateways) |
+| `model` | yes | Model ID as the API expects it, for example `claude-sonnet-5-5` or `gpt-4.1-mini` |
+| `apiKeyEnv` | yes | Name of the environment variable holding the API key. The key never goes in the file; errors name the variable, never its value |
+| `baseUrl` | for `openai-compatible` | API root, for example `https://api.openai.com/v1` or `http://localhost:8000/v1`. Must be https (http only on localhost). Optional for `anthropic` |
+| `pricing` | for unlisted models | `{ inputPerMTokUsd, outputPerMTokUsd }`. Wins over the built-in price table; 0 is fine for a self-hosted model. A model with neither a table row nor a price is refused (`NOT_FOUND`) before anything is sent |
+| `budget` | no | `{ maxUsd, maxTokens }`: hard caps for every call through this provider, checked with the model's price before each call |
+| `cache` | no | `{ maxEntries, ttlMs }`: answer identical requests from memory |
+
+The layers are composed in one order: the adapter, then the cache, then the budget on the outside (`withBudget(withCache(adapter))`). A cache hit costs nothing and is never charged to the budget, and a call the budget refuses never reaches the cache or the network. The result also returns the `ledger` (for `snapshot()`), the `cache` (for `stats()` and `clear()`) and the `price` in use. Unknown keys are rejected so a typo is reported rather than ignored, and every expected failure comes back as an `INVALID_INPUT` or `NOT_FOUND` result.
+
+Which to choose: use `anthropic` for Claude models. Use `openai-compatible` for OpenAI models, or to point at a self-hosted or gateway endpoint; give such models a `pricing` entry. Ask for JSON answers with `completeJson` on top of either.
 
 ## Development
 
