@@ -235,13 +235,13 @@ export function readSettings(text: string): Result<Settings, string[]> {
 | --- | --- | --- |
 | `provider` | yes | `anthropic` for the Anthropic Messages API, or `openai-compatible` for OpenAI and servers that speak its chat completions API (vLLM, Ollama, LiteLLM and other gateways) |
 | `model` | yes | Model ID as the API expects it, for example `claude-sonnet-5-5` or `gpt-4.1-mini` |
-| `apiKeyEnv` | yes | Name of the environment variable holding the API key. The key never goes in the file; errors name the variable, never its value |
+| `apiKeyEnv` | yes | Name of the environment variable holding the API key, upper case (`[A-Z_][A-Z0-9_]*`, for example `ANTHROPIC_API_KEY`). The key never goes in the file; errors name the variable, never its value, and a key pasted here fails the check without being quoted |
 | `baseUrl` | for `openai-compatible` | API root, for example `https://api.openai.com/v1` or `http://localhost:8000/v1`. Must be https (http only on localhost). Optional for `anthropic` |
-| `pricing` | for unlisted models | `{ inputPerMTokUsd, outputPerMTokUsd }`. Wins over the built-in price table; 0 is fine for a self-hosted model. A model with neither a table row nor a price is refused (`NOT_FOUND`) before anything is sent |
+| `pricing` | for unlisted models | `{ inputPerMTokUsd, outputPerMTokUsd }`. Wins over the built-in price table; 0 is fine for a self-hosted model. A model with neither a table row nor a price is refused (`NOT_FOUND`, asking for `pricing`) before anything is sent |
 | `budget` | no | `{ maxUsd, maxTokens }`: hard caps for every call through this provider, checked with the model's price before each call |
 | `cache` | no | `{ maxEntries, ttlMs }`: answer identical requests from memory |
 
-The layers are composed in one order: the adapter, then the cache, then the budget on the outside (`withBudget(withCache(adapter))`). A cache hit costs nothing and is never charged to the budget, and a call the budget refuses never reaches the cache or the network. The result also returns the `ledger` (for `snapshot()`), the `cache` (for `stats()` and `clear()`) and the `price` in use. Unknown keys are rejected so a typo is reported rather than ignored, and every expected failure comes back as an `INVALID_INPUT` or `NOT_FOUND` result.
+The layers are composed in one order: the adapter, then the cache, then the budget on the outside (`withBudget(withCache(adapter))`). A cache hit costs nothing and is never charged to the budget, and a call the budget refuses never reaches the cache or the network. The result also returns the `ledger` (for `snapshot()`), the `cache` (for `stats()` and `clear()`; it sits under the budget, so make calls through `provider`) and the `price` in use. Because the budget is outside, a run that has spent its budget is refused even for a request the cache could answer. Unknown keys are rejected so a typo is reported rather than ignored, and every expected failure comes back as an `INVALID_INPUT` or `NOT_FOUND` result.
 
 Which to choose: use `anthropic` for Claude models. Use `openai-compatible` for OpenAI models, or to point at a self-hosted or gateway endpoint; give such models a `pricing` entry. Ask for JSON answers with `completeJson` on top of either.
 

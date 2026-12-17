@@ -131,10 +131,26 @@ describe('createProvider', () => {
 
   it('does not read inherited properties as variables', () => {
     const setup = createProvider(
-      { provider: 'anthropic', model: 'claude-sonnet-5-5', apiKeyEnv: 'toString' },
-      { http: new FakeHttpClient([]), env: {} },
+      { provider: 'anthropic', model: 'claude-sonnet-5-5', apiKeyEnv: 'LLM_KEY' },
+      { http: new FakeHttpClient([]), env: Object.create({ LLM_KEY: KEY }) as Record<string, string> },
     );
-    assert.equal(!setup.ok && setup.error.message, 'environment variable toString is not set');
+    assert.equal(!setup.ok && setup.error.message, 'environment variable LLM_KEY is not set');
+  });
+
+  it('refuses an API key pasted as the variable name without quoting it', () => {
+    // Groq and Fireworks keys are letters, digits and underscores, like a variable name.
+    for (const pasted of ['gsk_aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5bC7dE9fG1hJ3kL5mN', 'fw_3ZaBcD9eFgH2iJkL', 'toString']) {
+      const setup = createProvider(
+        { provider: 'openai-compatible', model: 'llama-3.3-70b', apiKeyEnv: pasted, baseUrl: 'https://llm.example.com/v1', pricing: { inputPerMTokUsd: 1, outputPerMTokUsd: 1 } },
+        { http: new FakeHttpClient([]), env: {} },
+      );
+      assert.ok(!setup.ok);
+      assert.equal(setup.error.message, 'invalid provider config');
+      assert.deepEqual(issuePaths(setup.error), ['apiKeyEnv']);
+      for (const text of [setup.error.message, JSON.stringify(setup.error.toJSON()), String(setup.error.stack)]) {
+        assert.equal(text.includes(pasted), false);
+      }
+    }
   });
 
   it('rejects a key that cannot go in a header without quoting it', () => {
@@ -197,11 +213,26 @@ describe('createProvider', () => {
     assert.deepEqual(issuePaths(model.error), ['model']);
   });
 
-  it('returns NOT_FOUND for a model with no price before anything is sent', () => {
+  it('returns NOT_FOUND for a model with no price before anything is sent, naming the pricing key', () => {
+    const http = new FakeHttpClient([]);
     const setup = createProvider(
       { provider: 'openai-compatible', model: 'llama-3.3-70b', apiKeyEnv: 'LLM_KEY', baseUrl: 'https://llm.example.com/v1' },
+      { http, env },
+    );
+    assert.ok(!setup.ok);
+    assert.equal(setup.error.code, 'NOT_FOUND');
+    assert.equal(setup.error.message, 'no price for this model; add pricing to the provider config');
+    assert.deepEqual(setup.error.details, { provider: 'openai', model: 'llama-3.3-70b' });
+    assert.equal(http.requests.length, 0);
+  });
+
+  it('reports an unusable model as a config issue even without pricing', () => {
+    const setup = createProvider(
+      { provider: 'anthropic', model: 'claude sonnet', apiKeyEnv: 'LLM_KEY' },
       { http: new FakeHttpClient([]), env },
     );
-    assert.equal(!setup.ok && setup.error.code, 'NOT_FOUND');
+    assert.ok(!setup.ok);
+    assert.equal(setup.error.code, 'INVALID_INPUT');
+    assert.deepEqual(issuePaths(setup.error), ['model']);
   });
 });

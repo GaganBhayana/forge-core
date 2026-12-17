@@ -19,8 +19,13 @@ export const providerConfigSchema = object({
   provider: enumOf(['anthropic', 'openai-compatible']),
   /** Model ID as the API expects it. */
   model: string({ min: 1, max: 200 }),
-  /** Name of the environment variable that holds the API key. The key itself never goes in a config file. */
-  apiKeyEnv: string({ max: 128, pattern: /[A-Za-z_][A-Za-z0-9_]*/ }),
+  /**
+   * Name of the environment variable that holds the API key, in the usual upper-case form
+   * (`ANTHROPIC_API_KEY`). The key itself never goes in a config file. Lower-case letters are
+   * refused because API keys are mixed case: a key pasted here by mistake fails the schema,
+   * whose issues never quote the value, instead of being named in a "not set" error.
+   */
+  apiKeyEnv: string({ max: 128, pattern: /[A-Z_][A-Z0-9_]*/ }),
   /** API root. Optional for `anthropic`, required for `openai-compatible`. */
   baseUrl: optional(string({ min: 1, max: 2048 })),
   /** Price of `model`, for models the price table does not list (0 is fine for a self-hosted model). */
@@ -61,7 +66,7 @@ export interface ProviderSetup {
   readonly price: ModelPrice;
   /** The run's ledger when `budget` is set, for `snapshot()`. */
   readonly ledger?: BudgetLedger;
-  /** The cache layer when `cache` is set, for `stats()` and `clear()`. */
+  /** The cache layer when `cache` is set, for `stats()` and `clear()`. It sits under the budget: call `provider`, since calls through `cache` are not charged or capped. */
   readonly cache?: CachedLlmProvider;
 }
 
@@ -101,15 +106,20 @@ export function createProvider(config: unknown, options: ProviderSetupOptions): 
     return err(invalid(`environment variable ${value.apiKeyEnv} is not set`, { apiKeyEnv: value.apiKeyEnv }));
   }
 
+  // The adapter checks the key, model and base URL, so build it before looking up the
+  // price: an unusable model is a config issue, not a missing price.
+  const adapter = buildAdapter(value, apiKey, options);
+  if (!adapter.ok) return adapter;
+
   const overrides = value.pricing === undefined
     ? undefined
     // fromEntries defines an own property, so a model named "__proto__" stays a plain key.
     : { [PRICE_KEY[value.provider]]: Object.fromEntries([[value.model, value.pricing]]) };
   const price = priceFor(PRICE_KEY[value.provider], value.model, overrides);
-  if (!price.ok) return price;
-
-  const adapter = buildAdapter(value, apiKey, options);
-  if (!adapter.ok) return adapter;
+  if (!price.ok) {
+    if (price.error.code !== 'NOT_FOUND') return price;
+    return err(new ForgeError('NOT_FOUND', 'no price for this model; add pricing to the provider config', { details: price.error.details }));
+  }
 
   const cache = value.cache === undefined
     ? undefined
