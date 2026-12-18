@@ -99,6 +99,7 @@ test('exposes the sandbox namespace', async () => {
   assert.equal(forge.sandbox.DEFAULT_MAX_OUTPUT_BYTES, 1024 * 1024);
   assert.equal(typeof forge.sandbox.dockerRunArgs, 'function');
   assert.equal(forge.sandbox.DEFAULT_DOCKER_POLICY.network, 'none');
+  assert.equal(typeof forge.sandbox.createDockerRunner, 'function');
 });
 
 test('exposes the queue namespace', async () => {

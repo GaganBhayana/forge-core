@@ -202,7 +202,7 @@ Untrusted code (PR heads, repro commands, upgrade fixes) runs here. Every runner
 - Acceptance: table-driven tests for the default policy, each override, rejected images (tag without `allowTags`, bad digest, option-looking names like `--privileged`), env names that are not `[A-Z_][A-Z0-9_]*`, a relative `cwd`, and that no env value ever appears in the argument list.
 
 ### FC-028 Docker runner
-- Status: todo
+- Status: done (PR #34)
 - Size: M
 - Depends on: FC-027
 - Goal: `src/sandbox/docker.ts`: `createDockerRunner({ image, policy, docker?, local? })` implements `Runner` by starting `docker run` with the FC-027 arguments through the local runner (FC-012), so output caps and the scrubbed environment carry over. The run's `timeoutMs` stops the container with `docker kill <name>` (the CLI process dying does not stop the container), a pull is never implicit (`--pull never`; a missing image is `NOT_FOUND` naming the image), and Docker's own exit codes 125–127 are reported as start failures, not command exits. `RunOptions` gains `network?: 'none' | 'default'` (default `'none'`; the local runner refuses `'none'` with `INVALID_INPUT` since it cannot enforce it).
