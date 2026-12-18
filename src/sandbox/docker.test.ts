@@ -112,6 +112,30 @@ describe('createDockerRunner normal runs', () => {
     assert.equal(value(await runner.run('sh', ['-c', 'foo'], { cwd: CWD })).exitCode, 127);
     assert.equal(value(await runner.run('sh', ['-c', 'exit 126'], { cwd: CWD })).exitCode, 126);
   });
+
+  it('returns a command exit 125 without a Docker error line, such as git bisect run’s skip', async () => {
+    const fake = new FakeRunner([{ exitCode: 125, stderr: 'skip\n' }, { exitCode: 125 }]);
+    const runner = createDockerRunner({ image: IMAGE, local: fake });
+    const out = value(await runner.run('sh', ['-c', 'echo skip >&2; exit 125'], { cwd: CWD }));
+    assert.equal(out.exitCode, 125);
+    assert.equal(out.stderr, 'skip\n');
+    assert.equal(value(await runner.run('sh', ['-c', 'exit 125'], { cwd: CWD })).exitCode, 125);
+  });
+
+  it('returns the exit when the command printed to stdout or logged Docker text mid-line', async () => {
+    const daemonLine = 'docker: Error response from daemon: failed to create task: exec: "x": executable file not found\n';
+    const fake = new FakeRunner([
+      { exitCode: 127, stdout: 'built\n', stdoutBytes: 6, stderr: daemonLine },
+      { exitCode: 125, stdout: 'ok\n', stdoutBytes: 3, stderr: daemonLine },
+      { exitCode: 127, stderr: 'test log: Error response from daemon: 404\nOCI runtime create failed in fixture\n' },
+    ]);
+    const runner = createDockerRunner({ image: IMAGE, local: fake });
+    const built = value(await runner.run('sh', ['-c', 'make'], { cwd: CWD }));
+    assert.equal(built.exitCode, 127);
+    assert.equal(built.stdout, 'built\n');
+    assert.equal(value(await runner.run('sh', ['-c', 'make'], { cwd: CWD })).exitCode, 125);
+    assert.equal(value(await runner.run('sh', ['-c', 'make'], { cwd: CWD })).exitCode, 127);
+  });
 });
 
 describe('createDockerRunner timeout', () => {
@@ -171,6 +195,15 @@ describe('createDockerRunner start failures', () => {
     assert.ok(error.message.includes(IMAGE));
     assert.equal(error.details.image, IMAGE);
     assert.equal(fake.calls.length, 1, 'nothing is pulled or retried');
+  });
+
+  it('reports Docker’s error after a CLI warning line as a start failure', async () => {
+    const stderr =
+      'WARNING: Your kernel does not support swap limit capabilities or the cgroup is not mounted. Memory limited without swap.\n' +
+      'docker: Error response from daemon: failed to create task for container: exec: "nope": executable file not found in $PATH\n';
+    const fake = new FakeRunner([{ exitCode: 127, stderr }]);
+    const error = failure(await createDockerRunner({ image: IMAGE, local: fake }).run('nope', [], { cwd: CWD }));
+    assert.equal(error.code, 'NOT_FOUND');
   });
 
   it('reports other exit 125 failures as UPSTREAM with Docker’s message', async () => {

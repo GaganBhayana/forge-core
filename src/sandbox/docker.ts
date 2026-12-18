@@ -14,10 +14,12 @@ const MAX_ERROR_TEXT = 2_000;
 const DOCKER_START_FAILURES = new Set([125, 126, 127]);
 
 /**
- * Docker's own error lines: `docker: Error response from daemon: ...` from the CLI and
- * `OCI runtime ...` from the container runtime.
+ * The start of Docker's own error line, such as `docker: Error response from daemon: ...`
+ * (runtime failures such as `OCI runtime create failed` come inside it) or
+ * `docker: invalid reference format`. Only a line that begins this way counts, so text
+ * the command logs in the middle of a line is not taken for Docker's.
  */
-const DOCKER_ERROR = /^docker: |Error response from daemon|OCI runtime/m;
+const DOCKER_ERROR = /^(?:docker: |Error response from daemon: )/m;
 
 /** Messages for an image that is not on the host (`--pull=never` never fetches one). */
 const MISSING_IMAGE = /Unable to find image|No such image|pull access denied/i;
@@ -61,12 +63,14 @@ export interface DockerRunnerOptions {
  *   If that kill fails, the run is an `UPSTREAM` error naming the container, which may
  *   still be running.
  * - Images are never pulled (`--pull=never`): a missing image is `NOT_FOUND` naming it.
- * - Exit code 125 (Docker could not create or start the container) is always a start
- *   failure: `NOT_FOUND` for a missing image, otherwise `UPSTREAM`. 126 (the command
- *   cannot be run, `INVALID_INPUT`) and 127 (the command is not in the image,
- *   `NOT_FOUND`) are start failures when stderr carries Docker's own error line;
- *   without it they are the command's own exit codes. Errors keep Docker's message,
- *   cut to 2,000 characters, in `details.stderr`.
+ * - Exit codes 125 (Docker could not create or start the container: `NOT_FOUND` for a
+ *   missing image, otherwise `UPSTREAM`), 126 (the command cannot be run,
+ *   `INVALID_INPUT`) and 127 (the command is not in the image, `NOT_FOUND`) are start
+ *   failures when stdout is empty and a line of stderr starts with Docker's own error
+ *   (`docker: ` or `Error response from daemon: `). Otherwise they are the command's
+ *   own exit codes, as for `git bisect run`'s 125. A command that prints exactly
+ *   Docker's error line and nothing else can still pass for a start failure. Errors
+ *   keep Docker's message, cut to 2,000 characters, in `details.stderr`.
  *
  * Invalid input that {@link dockerRunArgs} reports (a bad image, env name or `cwd`)
  * comes back as its `INVALID_INPUT` error before anything starts.
@@ -146,8 +150,8 @@ async function killAfterTimeout(
 function startFailure(output: RunOutput, image: string, command: string): ForgeError | undefined {
   const code = output.exitCode;
   if (code === null || !DOCKER_START_FAILURES.has(code)) return undefined;
-  const fromDocker = DOCKER_ERROR.test(output.stderr);
-  if (code !== 125 && !fromDocker) return undefined;
+  // A container that never started printed nothing, so any stdout means the command ran.
+  if (output.stdoutBytes > 0 || output.stdout !== '' || !DOCKER_ERROR.test(output.stderr)) return undefined;
   const details = { exitCode: code, stderr: clip(output.stderr) };
   if (code === 125 && MISSING_IMAGE.test(output.stderr)) {
     return new ForgeError('NOT_FOUND', `image is not on this host (images are never pulled): ${image}`, {
