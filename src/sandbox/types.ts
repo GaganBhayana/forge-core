@@ -15,7 +15,18 @@ export interface RunOptions {
   readonly timeoutMs?: number;
   /** Keep at most this many bytes of stdout, and separately of stderr. Defaults to 1 MiB. */
   readonly maxOutputBytes?: number;
+  /**
+   * Network access for the command. `'none'` asks for no network at all; `'default'`
+   * accepts whatever network the runner gives. Left out, the Docker runner uses its
+   * policy's network (no network by default). A runner that cannot enforce `'none'`,
+   * such as the local runner, refuses it with `INVALID_INPUT` instead of running
+   * the command with network access.
+   */
+  readonly network?: RunNetwork;
 }
+
+/** Network access a run asks for; see {@link RunOptions.network}. */
+export type RunNetwork = 'none' | 'default';
 
 /** What a finished command produced. A non-zero exit or a timeout is still a successful run. */
 export interface RunOutput {
