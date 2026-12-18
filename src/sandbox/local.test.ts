@@ -231,6 +231,25 @@ describe('createLocalRunner environment', () => {
   });
 });
 
+describe('createLocalRunner network', () => {
+  it("refuses network: 'none' with INVALID_INPUT before starting the command", async () => {
+    const marker = join(dir, 'network-none-ran');
+    const result = await createLocalRunner().run(...node(`require('node:fs').writeFileSync(${JSON.stringify(marker)}, '')`), {
+      cwd: dir,
+      network: 'none',
+    });
+    assert.ok(!result.ok);
+    assert.equal(result.error.code, 'INVALID_INPUT');
+    assert.equal(result.error.details.field, 'network');
+    assert.equal(await exists(marker), false);
+  });
+
+  it("runs with network: 'default' and rejects other values", async () => {
+    assert.equal(value(await createLocalRunner().run(...node(''), { cwd: dir, network: 'default' })).exitCode, 0);
+    await assert.rejects(createLocalRunner().run(...node(''), { cwd: dir, network: 'host' as never }), TypeError);
+  });
+});
+
 describe('createLocalRunner start failures', () => {
   it('returns NOT_FOUND for a missing command', async () => {
     const result = await createLocalRunner().run('forge-no-such-command', [], { cwd: dir });

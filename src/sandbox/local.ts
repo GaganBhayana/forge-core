@@ -45,6 +45,10 @@ export interface LocalRunnerOptions {
  * (`setsid`, `setpgid`, a detached daemon) is not killed. The run stops reading
  * its output {@link EXIT_DRAIN_MS} after the command exits, or at the timeout if
  * the command is still running. On Windows only the direct child is killed.
+ *
+ * The command shares the host's network. A run with `network: 'none'` is refused
+ * with `INVALID_INPUT` before anything starts, since this runner cannot take the
+ * network away; `'default'` and leaving it out both run normally.
  */
 export function createLocalRunner(options: LocalRunnerOptions = {}): Runner {
   const inheritEnv = options.inheritEnv ?? [];
@@ -55,6 +59,13 @@ export function createLocalRunner(options: LocalRunnerOptions = {}): Runner {
   return {
     async run(command, args, runOptions) {
       const limits = validateRun(command, args, runOptions);
+      if (runOptions.network === 'none') {
+        return err(
+          new ForgeError('INVALID_INPUT', "the local runner cannot enforce network: 'none'; use the Docker runner", {
+            details: { field: 'network' },
+          }),
+        );
+      }
       const env = buildChildEnv(inheritEnv, parentEnv, runOptions.env ?? {});
       const cwdError = await checkCwd(runOptions.cwd);
       if (cwdError !== undefined) return err(cwdError);
@@ -83,6 +94,9 @@ function validateRun(command: string, args: readonly string[], options: RunOptio
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > MAX_TIMEOUT_MS) {
     throw new RangeError(`timeoutMs must be a positive finite number up to ${MAX_TIMEOUT_MS}, got ${timeoutMs}`);
+  }
+  if (options.network !== undefined && options.network !== 'none' && options.network !== 'default') {
+    throw new TypeError(`network must be 'none' or 'default', got ${JSON.stringify(options.network)}`);
   }
   const maxOutputBytes = options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
   if (!Number.isSafeInteger(maxOutputBytes) || maxOutputBytes < 0) {
