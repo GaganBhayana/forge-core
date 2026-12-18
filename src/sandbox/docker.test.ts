@@ -1,4 +1,4 @@
-import { describe, it } from 'node:test';
+import { describe, it, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { constants } from 'node:fs';
 import { access, mkdtemp, realpath, rm } from 'node:fs/promises';
@@ -315,31 +315,76 @@ async function dockerOnPath(): Promise<string | undefined> {
   return undefined;
 }
 
-describe('createDockerRunner with Docker', () => {
-  it('runs alpine by digest', async (t) => {
-    const docker = await dockerOnPath();
-    if (docker === undefined) {
-      t.skip('docker is not on PATH');
+interface DockerSetup {
+  readonly docker: string;
+  readonly digest: string;
+  readonly dir: string;
+  readonly local: Runner;
+}
+
+/**
+ * Runs `body` with the `docker` CLI and a local alpine image pinned by its repo digest,
+ * or skips the test with a reason when either is missing (images are never pulled).
+ */
+async function withDocker(t: TestContext, body: (setup: DockerSetup) => Promise<void>): Promise<void> {
+  const docker = await dockerOnPath();
+  if (docker === undefined) {
+    t.skip('docker is not on PATH');
+    return;
+  }
+  const local = createLocalRunner({ inheritEnv: ['PATH', 'DOCKER_HOST', 'DOCKER_CONTEXT', 'DOCKER_CONFIG', 'HOME'] });
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'forge-docker-')));
+  try {
+    const inspect = await local.run(docker, ['image', 'inspect', '--format', '{{index .RepoDigests 0}}', 'alpine'], {
+      cwd: dir,
+      timeoutMs: 30_000,
+    });
+    const digest = inspect.ok && inspect.value.exitCode === 0 ? inspect.value.stdout.trim() : '';
+    if (!/^\S+@sha256:[a-f0-9]{64}$/.test(digest)) {
+      t.skip('no local alpine image with a repo digest (images are never pulled), or the daemon is unreachable');
       return;
     }
-    const local = createLocalRunner({ inheritEnv: ['PATH', 'DOCKER_HOST', 'DOCKER_CONTEXT', 'DOCKER_CONFIG', 'HOME'] });
-    const dir = await realpath(await mkdtemp(join(tmpdir(), 'forge-docker-')));
-    try {
-      const inspect = await local.run(docker, ['image', 'inspect', '--format', '{{index .RepoDigests 0}}', 'alpine'], {
-        cwd: dir,
-        timeoutMs: 30_000,
-      });
-      const digest = inspect.ok && inspect.value.exitCode === 0 ? inspect.value.stdout.trim() : '';
-      if (!/^\S+@sha256:[a-f0-9]{64}$/.test(digest)) {
-        t.skip('no local alpine image with a repo digest (images are never pulled), or the daemon is unreachable');
-        return;
-      }
+    await body({ docker, digest, dir, local });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+describe('createDockerRunner with Docker', () => {
+  it('runs alpine by digest', async (t) => {
+    await withDocker(t, async ({ docker, digest, dir, local }) => {
       const runner = createDockerRunner({ image: digest, docker, local });
       const out = value(await runner.run('sh', ['-c', 'echo "$GREETING from $(id -u)"'], { cwd: dir, env: { GREETING: 'hello' }, timeoutMs: 60_000 }));
       assert.equal(out.exitCode, 0);
       assert.equal(out.stdout, 'hello from 65534\n');
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
+    });
+  });
+
+  it('keeps the command’s own exit 125', async (t) => {
+    await withDocker(t, async ({ docker, digest, dir, local }) => {
+      const runner = createDockerRunner({ image: digest, docker, local });
+      const out = value(await runner.run('sh', ['-c', 'echo skip >&2; exit 125'], { cwd: dir, timeoutMs: 60_000 }));
+      assert.equal(out.exitCode, 125);
+      assert.equal(out.stderr, 'skip\n');
+    });
+  });
+
+  it('stops the container when the run times out', async (t) => {
+    await withDocker(t, async ({ docker, digest, dir, local }) => {
+      const names: string[] = [];
+      const recording: Runner = {
+        run(command, args, options) {
+          if (args[0] === 'run') names.push(nameOf(args));
+          return local.run(command, args, options);
+        },
+      };
+      const runner = createDockerRunner({ image: digest, docker, local: recording });
+      const out = value(await runner.run('sleep', ['30'], { cwd: dir, timeoutMs: 2_000 }));
+      assert.equal(out.timedOut, true);
+      assert.equal(names.length, 1);
+      const running = await local.run(docker, ['ps', '--quiet', '--filter', `name=^/${names[0]}$`], { cwd: dir, timeoutMs: 30_000 });
+      assert.ok(running.ok && running.value.exitCode === 0, 'docker ps failed');
+      assert.equal(running.value.stdout, '', 'the container is still running');
+    });
   });
 });
