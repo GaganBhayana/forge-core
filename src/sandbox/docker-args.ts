@@ -13,7 +13,10 @@ export interface DockerPolicy {
   readonly pidsLimit?: number;
   /** Size cap in bytes of the writable tmpfs at `/tmp`. A positive integer. */
   readonly tmpfsBytes?: number;
-  /** Numeric `uid:gid` (or `uid`) to run as. Root (uid 0 or gid 0) is refused. */
+  /**
+   * Numeric `uid:gid` to run as. Root (uid 0 or gid 0) is refused, and so is a bare `uid`:
+   * Docker runs a uid with no passwd entry in the image with gid 0.
+   */
   readonly user?: string;
   /** Mount the work directory read-write. Defaults to read-only. */
   readonly writable?: boolean;
@@ -99,7 +102,7 @@ export interface DockerRunArgs {
 
 const ENV_NAME = /^[A-Z_][A-Z0-9_]*$/;
 const CONTAINER_NAME = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/;
-const USER = /^(\d{1,10})(?::(\d{1,10}))?$/;
+const USER = /^(\d{1,10}):(\d{1,10})$/;
 const MAX_ID = 4_294_967_294;
 const MIN_MEMORY_BYTES = 6 * 1024 * 1024;
 const MAX_IMAGE_LENGTH = 512;
@@ -162,7 +165,7 @@ export function dockerRunArgs(spec: DockerRunSpec): Result<DockerRunArgs, ForgeE
     `--name=${name}`,
     `--network=${policy.network === 'none' ? 'none' : 'bridge'}`,
     '--read-only',
-    `--tmpfs=/tmp:rw,nosuid,nodev,size=${policy.tmpfsBytes}`,
+    `--tmpfs=/tmp:rw,nosuid,nodev,mode=1777,size=${policy.tmpfsBytes}`,
     '--cap-drop=ALL',
     '--security-opt=no-new-privileges',
     `--pids-limit=${policy.pidsLimit}`,
@@ -293,9 +296,9 @@ function checkPolicy(policy: Required<DockerPolicy>): ForgeError | undefined {
     return invalid('policy.tmpfsBytes', 'policy.tmpfsBytes must be a positive integer');
   }
   const user = typeof policy.user === 'string' ? USER.exec(policy.user) : null;
-  const ids = (user?.slice(1) ?? []).filter((id) => id !== undefined).map(Number);
+  const ids = (user?.slice(1) ?? []).map(Number);
   if (user === null || ids.some((id) => id === 0 || id > MAX_ID)) {
-    return invalid('policy.user', 'policy.user must be a numeric non-root uid or uid:gid');
+    return invalid('policy.user', 'policy.user must be a numeric non-root uid:gid');
   }
   if (typeof policy.writable !== 'boolean') return invalid('policy.writable', 'policy.writable must be a boolean');
   if (typeof policy.allowTags !== 'boolean') return invalid('policy.allowTags', 'policy.allowTags must be a boolean');

@@ -39,7 +39,7 @@ describe('dockerRunArgs default policy', () => {
       '--name=job-1',
       '--network=none',
       '--read-only',
-      `--tmpfs=/tmp:rw,nosuid,nodev,size=${64 * 1024 * 1024}`,
+      `--tmpfs=/tmp:rw,nosuid,nodev,mode=1777,size=${64 * 1024 * 1024}`,
       '--cap-drop=ALL',
       '--security-opt=no-new-privileges',
       '--pids-limit=256',
@@ -96,9 +96,8 @@ describe('dockerRunArgs policy overrides', () => {
     { policy: { cpus: 0.01 }, present: ['--cpus=0.01'], absent: [] },
     { policy: { cpus: 1.23456 }, present: ['--cpus=1.235'], absent: [] },
     { policy: { pidsLimit: 64 }, present: ['--pids-limit=64'], absent: ['--pids-limit=256'] },
-    { policy: { tmpfsBytes: 1024 }, present: ['--tmpfs=/tmp:rw,nosuid,nodev,size=1024'], absent: [] },
+    { policy: { tmpfsBytes: 1024 }, present: ['--tmpfs=/tmp:rw,nosuid,nodev,mode=1777,size=1024'], absent: [] },
     { policy: { user: '1000:1000' }, present: ['--user=1000:1000'], absent: ['--user=65534:65534'] },
-    { policy: { user: '1001' }, present: ['--user=1001'], absent: [] },
     {
       policy: { writable: true },
       present: ['--mount=type=bind,source=/home/u/repo,target=/work', '--read-only'],
@@ -376,6 +375,8 @@ describe('dockerRunArgs invalid policy and name', () => {
     { policy: { tmpfsBytes: 0 }, field: 'policy.tmpfsBytes' },
     { policy: { tmpfsBytes: 1e300 }, field: 'policy.tmpfsBytes' },
     { policy: { user: '0' }, field: 'policy.user' },
+    // A bare uid with no passwd entry in the image runs with gid 0.
+    { policy: { user: '1001' }, field: 'policy.user' },
     { policy: { user: '0:0' }, field: 'policy.user' },
     { policy: { user: '1000:0' }, field: 'policy.user' },
     { policy: { user: '000' }, field: 'policy.user' },
