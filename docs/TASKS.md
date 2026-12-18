@@ -209,7 +209,7 @@ Untrusted code (PR heads, repro commands, upgrade fixes) runs here. Every runner
 - Acceptance: tests with a fake `Runner` that records the docker calls: a normal run, a timeout followed by `docker kill`, a missing image, exit 125, env values absent from the arguments, and the local runner refusing `network: 'none'`. An integration test that runs `alpine` by digest is skipped with a reason when `docker` is not on `PATH`.
 
 ### FC-029 Run limits across a job
-- Status: review
+- Status: review (PR #33)
 - Size: S
 - Depends on: FC-012
 - Goal: `src/sandbox/limits.ts`: `withRunLimits(runner, { maxRuns, maxTotalMs, maxOutputBytes, clock })` wraps any `Runner` and keeps a ledger for one job (runs started, wall time, output bytes from `stdoutBytes` + `stderrBytes`). A run that would start past `maxRuns` or after `maxTotalMs` is spent is refused with `BUDGET_EXCEEDED` before the command starts, and each run's `timeoutMs` is cut to the time left. `usage()` returns the ledger, so products can show what a fix or repro cost next to model spend.
