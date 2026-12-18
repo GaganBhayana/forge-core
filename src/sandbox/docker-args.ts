@@ -41,11 +41,13 @@ export const DOCKER_WORKDIR = '/work';
 /**
  * Environment names {@link dockerRunArgs} refuses: values are handed to the `docker`
  * CLI through its own environment, so these would reconfigure the CLI (which daemon
- * it talks to, its config directory, proxies) instead of only reaching the container.
- * `DOCKER_*` stands for every name that starts with `DOCKER_`.
+ * it talks to, its config directory, proxies) or, for the dynamic loader's `LD_*`
+ * variables such as `LD_PRELOAD`, run code inside the CLI on the host, instead of only
+ * reaching the container. An entry ending in `*` stands for every name with that prefix.
  */
 export const RESERVED_DOCKER_ENV: readonly string[] = Object.freeze([
   'DOCKER_*',
+  'LD_*',
   'HOME',
   'PATH',
   'HTTP_PROXY',
@@ -120,7 +122,8 @@ const FORBIDDEN_TREES = ['/run', '/var/run', '/proc', '/sys', '/dev'];
  *
  * Any invalid field is an `INVALID_INPUT` error naming it in `details.field`: an image not
  * pinned by `sha256` digest (unless `allowTags`), a malformed reference or digest, an env
- * name outside `[A-Z_][A-Z0-9_]*` or in {@link RESERVED_DOCKER_ENV}, a `cwd` that is
+ * name outside `[A-Z_][A-Z0-9_]*` or in {@link RESERVED_DOCKER_ENV} (such as `DOCKER_HOST` or
+ * `LD_PRELOAD`), a `cwd` that is
  * relative, not normalized, holds a comma, quote or control character (which would break
  * the `--mount` syntax), or is `/`, `/var` or under `/run`, `/var/run`, `/proc`, `/sys` or
  * `/dev`, and out-of-range policy values. Messages never contain env values.
@@ -254,7 +257,7 @@ function checkEnv(env: unknown): ForgeError | undefined {
 }
 
 function isReservedEnvName(key: string): boolean {
-  return key.startsWith('DOCKER_') || RESERVED_DOCKER_ENV.includes(key);
+  return RESERVED_DOCKER_ENV.some((reserved) => (reserved.endsWith('*') ? key.startsWith(reserved.slice(0, -1)) : key === reserved));
 }
 
 function checkPolicy(policy: Required<DockerPolicy>): ForgeError | undefined {

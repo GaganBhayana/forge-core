@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { DEFAULT_DOCKER_POLICY, dockerRunArgs, type DockerPolicy, type DockerRunArgs, type DockerRunSpec } from './docker-args.ts';
+import { DEFAULT_DOCKER_POLICY, RESERVED_DOCKER_ENV, dockerRunArgs, type DockerPolicy, type DockerRunArgs, type DockerRunSpec } from './docker-args.ts';
 import type { ForgeError } from '../util/errors.ts';
 
 const DIGEST = `sha256:${'a1'.repeat(32)}`;
@@ -235,7 +235,7 @@ describe('dockerRunArgs environment', () => {
     });
   }
 
-  for (const name of ['DOCKER_HOST', 'DOCKER_CONFIG', 'DOCKER_CONTEXT', 'DOCKER_', 'HOME', 'PATH', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY']) {
+  for (const name of ['DOCKER_HOST', 'DOCKER_CONFIG', 'DOCKER_CONTEXT', 'DOCKER_', 'HOME', 'PATH', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY', 'LD_PRELOAD', 'LD_LIBRARY_PATH', 'LD_AUDIT', 'LD_']) {
     it(`rejects ${name}, which would configure the docker CLI`, () => {
       const error = refuse({ env: { [name]: 'tcp://attacker:2375' } });
       assert.match(error.message, /reserved/);
@@ -243,8 +243,13 @@ describe('dockerRunArgs environment', () => {
     });
   }
 
+  it('lists the loader prefix among the reserved names', () => {
+    assert.ok(RESERVED_DOCKER_ENV.includes('LD_*'));
+  });
+
   it('accepts names that only look like reserved ones', () => {
-    assert.deepEqual(build({ env: { MY_DOCKER_HOST: 'x', HOMEDIR: 'y', XPATH: 'z' } }).env, { MY_DOCKER_HOST: 'x', HOMEDIR: 'y', XPATH: 'z' });
+    const env = { MY_DOCKER_HOST: 'x', HOMEDIR: 'y', XPATH: 'z', LDFLAGS: '-s', OLD_PRELOAD: 'w' };
+    assert.deepEqual(build({ env }).env, env);
   });
 
   it('rejects values that are not strings or hold NUL bytes, without quoting them', () => {
