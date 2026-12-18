@@ -50,14 +50,21 @@ export const DOCKER_HOME = '/tmp';
 
 /**
  * Environment names {@link dockerRunArgs} refuses: values are handed to the `docker`
- * CLI through its own environment, so these would reconfigure the CLI (which daemon
- * it talks to, its config directory, proxies) or, for the dynamic loader's `LD_*`
- * variables such as `LD_PRELOAD`, run code inside the CLI on the host, instead of only
+ * CLI through its own environment on the host, so these would reconfigure the CLI
+ * (which daemon it talks to, its config directory, proxies, TLS roots, telemetry
+ * export), its Go runtime (`GODEBUG`) or its C library, or, for the dynamic loader's
+ * `LD_*` variables such as `LD_PRELOAD`, run code inside the CLI, instead of only
  * reaching the container. An entry ending in `*` stands for every name with that prefix.
  */
 export const RESERVED_DOCKER_ENV: readonly string[] = Object.freeze([
   'DOCKER_*',
   'LD_*',
+  'GCONV_PATH',
+  'GLIBC_TUNABLES',
+  'GODEBUG',
+  'SSL_CERT_FILE',
+  'SSL_CERT_DIR',
+  'OTEL_*',
   'HOME',
   'PATH',
   'HTTP_PROXY',

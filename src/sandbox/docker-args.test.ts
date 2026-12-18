@@ -237,7 +237,7 @@ describe('dockerRunArgs environment', () => {
     });
   }
 
-  for (const name of ['DOCKER_HOST', 'DOCKER_CONFIG', 'DOCKER_CONTEXT', 'DOCKER_', 'HOME', 'PATH', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY', 'LD_PRELOAD', 'LD_LIBRARY_PATH', 'LD_AUDIT', 'LD_']) {
+  for (const name of ['DOCKER_HOST', 'DOCKER_CONFIG', 'DOCKER_CONTEXT', 'DOCKER_', 'HOME', 'PATH', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY', 'LD_PRELOAD', 'LD_LIBRARY_PATH', 'LD_AUDIT', 'LD_', 'GCONV_PATH', 'GLIBC_TUNABLES', 'GODEBUG', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'OTEL_EXPORTER_OTLP_ENDPOINT', 'OTEL_']) {
     it(`rejects ${name}, which would configure the docker CLI`, () => {
       const error = refuse({ env: { [name]: 'tcp://attacker:2375' } });
       assert.match(error.message, /reserved/);
@@ -259,7 +259,7 @@ describe('dockerRunArgs environment', () => {
   });
 
   it('accepts names that only look like reserved ones', () => {
-    const env = { MY_DOCKER_HOST: 'x', HOMEDIR: 'y', XPATH: 'z', LDFLAGS: '-s', OLD_PRELOAD: 'w' };
+    const env = { MY_DOCKER_HOST: 'x', HOMEDIR: 'y', XPATH: 'z', LDFLAGS: '-s', OLD_PRELOAD: 'w', GOFLAGS: '-v', SSL_CERT: 'v', HOTEL_ID: 'u' };
     assert.deepEqual(build({ env }).env, env);
   });
 
