@@ -230,7 +230,7 @@ Untrusted code (PR heads, repro commands, upgrade fixes) runs here. Every runner
 - Acceptance: tests with the fake HTTP client and fake clock for success, a failed step, a run that never appears (timeout naming the correlation id), a run belonging to another correlation id ignored, and polling backing off on `RATE_LIMITED`; a test checks the documented workflow passes inputs through `env:` only.
 
 ### FC-032 Safe zip reader
-- Status: todo
+- Status: review
 - Size: M
 - Depends on: FC-001
 - Goal: `src/sandbox/zip.ts`: `readZip(bytes, { maxEntries, maxEntryBytes, maxTotalBytes })` lists and extracts entries from a zip held in memory using the central directory and `node:zlib` `inflateRawSync` with `maxOutputLength`. Supports stored and deflate; rejects encrypted entries, ZIP64 past the limits, entries whose names are absolute, contain `..`, backslashes or NUL, duplicate names, symlinks (from the Unix mode bits), a local header that disagrees with the central directory, and a CRC mismatch. Never writes to disk.
