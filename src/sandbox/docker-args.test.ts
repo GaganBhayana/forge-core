@@ -398,6 +398,12 @@ describe('dockerRunArgs invalid policy and name', () => {
     });
   }
 
+  for (const policy of [null, 'abc', 42, true, ['writable']]) {
+    it(`rejects policy ${JSON.stringify(policy)} that is not an object`, () => {
+      assert.deepEqual(refuse({ policy: policy as unknown as DockerPolicy }).details, { field: 'policy' });
+    });
+  }
+
   for (const name of ['', '-x', '_x', 'a b', 'a/b', 'a\n', `a${'b'.repeat(128)}`, '--privileged']) {
     it(`rejects container name ${JSON.stringify(name).slice(0, 40)}`, () => {
       assert.deepEqual(refuse({ name }).details, { field: 'name' });

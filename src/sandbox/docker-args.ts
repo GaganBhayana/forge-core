@@ -137,9 +137,11 @@ const FORBIDDEN_TREES = ['/run', '/var/run', '/proc', '/sys', '/dev'];
  * `LD_PRELOAD`), a `cwd` that is
  * relative, not normalized, holds a comma, quote or control character (which would break
  * the `--mount` syntax), or is `/`, `/var` or under `/run`, `/var/run`, `/proc`, `/sys` or
- * `/dev`, and out-of-range policy values. Messages never contain env values.
+ * `/dev`, a `policy` that is not an object, and out-of-range policy values. Messages never contain env values.
  */
 export function dockerRunArgs(spec: DockerRunSpec): Result<DockerRunArgs, ForgeError> {
+  const shape = checkPolicyShape(spec.policy);
+  if (shape !== undefined) return err(shape);
   const policy = { ...DEFAULT_DOCKER_POLICY, ...definedFields(spec.policy) };
   const problem =
     checkImage(spec.image, policy.allowTags) ??
@@ -183,6 +185,11 @@ export function dockerRunArgs(spec: DockerRunSpec): Result<DockerRunArgs, ForgeE
 function definedFields(policy: DockerPolicy | undefined): DockerPolicy {
   if (policy === undefined) return {};
   return Object.fromEntries(Object.entries(policy).filter(([, value]) => value !== undefined)) as DockerPolicy;
+}
+
+function checkPolicyShape(policy: unknown): ForgeError | undefined {
+  if (policy === undefined || (typeof policy === 'object' && policy !== null && !Array.isArray(policy))) return undefined;
+  return invalid('policy', 'policy must be an object of policy fields');
 }
 
 function invalid(field: string, message: string): ForgeError {
