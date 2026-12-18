@@ -95,6 +95,7 @@ test('exposes the llm namespace', async () => {
 test('exposes the sandbox namespace', async () => {
   const forge = await import('./index.ts');
   assert.equal(typeof forge.sandbox.createLocalRunner, 'function');
+  assert.equal(typeof forge.sandbox.withRunLimits, 'function');
   assert.equal(forge.sandbox.DEFAULT_MAX_OUTPUT_BYTES, 1024 * 1024);
   assert.equal(typeof forge.sandbox.dockerRunArgs, 'function');
   assert.equal(forge.sandbox.DEFAULT_DOCKER_POLICY.network, 'none');
