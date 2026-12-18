@@ -216,7 +216,7 @@ Untrusted code (PR heads, repro commands, upgrade fixes) runs here. Every runner
 - Acceptance: tests with a fake runner and the fake clock for runs under the limits, the run limit, the time limit cutting a later run's timeout, output bytes counted including truncated output, and concurrent runs that together pass a limit.
 
 ### FC-030 Workflow dispatch and run lookups in the REST client
-- Status: review
+- Status: review (PR #35)
 - Size: S
 - Depends on: FC-009
 - Goal: `dispatchWorkflow(ref, workflowFile, gitRef, inputs)` (`POST .../actions/workflows/{file}/dispatches`, never retried except on `RATE_LIMITED`, since a retry could start two runs), `listWorkflowRuns(ref, workflowFile, { event, createdAfter })`, `getWorkflowRun(ref, runId)` and `listRunJobs(ref, runId)` on `GitHubRest`, with schemas for the fields the dispatch runner needs (id, status, conclusion, `display_title`, `html_url`, created time, job steps). Input values must be strings of at most 65,535 characters and at most 25 inputs, GitHub's limits.
