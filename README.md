@@ -158,6 +158,8 @@ export async function runNodeVersion(cwd: string): Promise<Result<string, ForgeE
 }
 ```
 
+`withRunLimits(runner, { maxRuns, maxTotalMs, maxOutputBytes })` wraps any runner with caps for one job, such as one fix attempt or one repro. A run past a cap is refused with `BUDGET_EXCEEDED` before the command starts, and each run's `timeoutMs` is cut to the time left. Time is the sum of run durations, not time since the job began, and a run in flight holds its timeout, so concurrent runs cannot pass `maxTotalMs` together. Output bytes (truncated output included) are known only when a run ends, so that cap refuses later runs. `usage()` returns the runs, time and output bytes spent, to report next to model spend.
+
 Run webhook handlers on a queue with retries and a dead-letter list:
 
 ```ts

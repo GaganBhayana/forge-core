@@ -4,6 +4,10 @@ All notable changes to forge-core are listed here. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+### Added
+
+- `sandbox`: `withRunLimits(runner, { maxRuns?, maxTotalMs?, maxOutputBytes?, clock? })` wraps any `Runner` with caps for one job and keeps its ledger, returned by `usage()`: runs started (including runs that returned an error result) and in flight, runs refused, `wallMs` (the sum of run durations on the clock, so time between runs is not charged), `reservedMs` and `outputBytes` (`stdoutBytes + stderrBytes`, truncated output included; a broken count falls back to the size of the captured text). A run is refused with `BUDGET_EXCEEDED` before the command starts once `maxRuns` runs have started, no time of `maxTotalMs` is left, or `maxOutputBytes` is used up; `details.limit` names the cap and the details hold the ledger. A run counts when it starts and, with `maxTotalMs`, holds its `timeoutMs` (60 000 when left out) cut to the time not spent or held by other runs, so concurrent runs cannot pass the run or time caps together; output is known only when a run ends, so runs in flight together can pass the output cap. Limits are non-negative integers (0 refuses every run, a missing limit is unlimited); invalid limits and a `timeoutMs` that is not a positive finite number throw a `RangeError`. When the wrapped runner throws, the run is not counted and the error is rethrown.
+
 ## [0.3.0] - 2026-12-18
 
 The rest of the M3 model layer (FC-023 to FC-026): an OpenAI-compatible adapter, JSON answers validated with a schema, a response cache and provider setup from config. With the price table and the Anthropic adapter in 0.2.0, this completes M3.
