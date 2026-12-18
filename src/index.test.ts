@@ -96,6 +96,8 @@ test('exposes the sandbox namespace', async () => {
   const forge = await import('./index.ts');
   assert.equal(typeof forge.sandbox.createLocalRunner, 'function');
   assert.equal(forge.sandbox.DEFAULT_MAX_OUTPUT_BYTES, 1024 * 1024);
+  assert.equal(typeof forge.sandbox.dockerRunArgs, 'function');
+  assert.equal(forge.sandbox.DEFAULT_DOCKER_POLICY.network, 'none');
 });
 
 test('exposes the queue namespace', async () => {

@@ -195,7 +195,7 @@ Status values: `todo`, `review (PR #n)`, `done (PR #n)`, `blocked: <reason>`. Si
 Untrusted code (PR heads, repro commands, upgrade fixes) runs here. Every runner keeps the M1 rules: no shell, an empty environment by default, timeouts, output caps.
 
 ### FC-027 Docker run arguments from a sandbox policy
-- Status: todo
+- Status: done (PR #32)
 - Size: S
 - Depends on: FC-012
 - Goal: `src/sandbox/docker-args.ts`: `dockerRunArgs(spec)` turns `{ image, command, args, cwd, env, policy }` into the `docker run` argument list with no I/O. Defaults: `--rm`, `--network none`, `--read-only`, `--tmpfs /tmp` (size-capped), `--cap-drop ALL`, `--security-opt no-new-privileges`, `--pids-limit`, `--memory` and `--memory-swap` equal, `--cpus`, a non-root `--user`, the work directory mounted at `/work` (read-only unless `writable: true`) and `--workdir /work`, a unique `--name`, and each env entry as `--env NAME` with the value passed through the child's environment, never on the command line. Never emits `--privileged`, `--pid host`, `--ipc host`, a Docker socket mount or a host network. The image must be pinned by digest (`name@sha256:<64 hex>`) unless `allowTags: true`.
