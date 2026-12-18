@@ -73,7 +73,9 @@ export interface DockerRunnerOptions {
  *   keep Docker's message, cut to 2,000 characters, in `details.stderr`.
  *
  * Invalid input that {@link dockerRunArgs} reports (a bad image, env name or `cwd`)
- * comes back as its `INVALID_INPUT` error before anything starts.
+ * comes back as its `INVALID_INPUT` error before anything starts, and so does a
+ * `policy.network` other than `'none'` or `'default'` (`details.field: 'policy.network'`),
+ * on every run whatever network it asks for.
  */
 export function createDockerRunner(options: DockerRunnerOptions): Runner {
   const docker = options.docker ?? 'docker';
@@ -89,7 +91,13 @@ export function createDockerRunner(options: DockerRunnerOptions): Runner {
       if (requested !== undefined && requested !== 'none' && requested !== 'default') {
         throw new TypeError(`network must be 'none' or 'default', got ${JSON.stringify(requested)}`);
       }
-      // A bad policy.network is left to dockerRunArgs, which reports it as INVALID_INPUT.
+      if (allowed !== 'none' && allowed !== 'default') {
+        return err(
+          new ForgeError('INVALID_INPUT', "policy.network must be 'none' or 'default'", {
+            details: { field: 'policy.network' },
+          }),
+        );
+      }
       const network = requested ?? allowed;
       if (requested === 'default' && allowed !== 'default') {
         return err(

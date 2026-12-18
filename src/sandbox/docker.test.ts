@@ -284,6 +284,11 @@ describe('createDockerRunner input checks', () => {
     const fake = new FakeRunner();
     const badPolicy = createDockerRunner({ image: IMAGE, policy: { network: 'host' as never }, local: fake });
     assert.equal(failure(await badPolicy.run('true', [], { cwd: CWD })).details.field, 'policy.network');
+    for (const network of ['none', 'default'] as const) {
+      const error = failure(await badPolicy.run('true', [], { cwd: CWD, network }));
+      assert.equal(error.code, 'INVALID_INPUT');
+      assert.equal(error.details.field, 'policy.network', `a run asking for ${network}`);
+    }
     const runner = createDockerRunner({ image: IMAGE, local: fake });
     await assert.rejects(runner.run('true', [], { cwd: CWD, network: 'host' as never }), TypeError);
     assert.equal(fake.calls.length, 0);
