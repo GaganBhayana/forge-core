@@ -1,6 +1,13 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { createGitHubRest, errorFromResponse, parseLinkHeader, type GitHubRestOptions } from './rest.ts';
+import {
+  MAX_DISPATCH_INPUTS,
+  MAX_DISPATCH_INPUTS_CHARS,
+  createGitHubRest,
+  errorFromResponse,
+  parseLinkHeader,
+  type GitHubRestOptions,
+} from './rest.ts';
 import { FakeHttpClient, jsonResponse, type FakeReply } from '../http/fake.ts';
 import { FakeClock } from '../util/clock.ts';
 import { ForgeError } from '../util/errors.ts';
@@ -370,6 +377,217 @@ describe('createGitHubRest failures and retries', () => {
 
   it('throws for invalid options', () => {
     assert.throws(() => createGitHubRest({ http: new FakeHttpClient([]), token: 't', maxPages: 0 }), RangeError);
+  });
+});
+
+const run = (id: number, extra: Record<string, unknown> = {}) => ({
+  id,
+  name: 'repro',
+  display_title: `repro ${id}`,
+  status: 'completed',
+  conclusion: 'success',
+  event: 'workflow_dispatch',
+  head_branch: 'main',
+  head_sha: 'ccc',
+  run_attempt: 1,
+  html_url: `https://github.com/octo/hello-world/actions/runs/${id}`,
+  created_at: '2026-12-18T10:00:05Z',
+  repository: { id: 1 },
+  ...extra,
+});
+const job = {
+  id: 501,
+  run_id: 42,
+  name: 'build',
+  status: 'completed',
+  conclusion: 'failure',
+  html_url: 'https://github.com/octo/hello-world/actions/runs/42/job/501',
+  started_at: '2026-12-18T10:00:10Z',
+  completed_at: '2026-12-18T10:01:10Z',
+  steps: [
+    { name: 'Set up job', number: 1, status: 'completed', conclusion: 'success', started_at: '2026-12-18T10:00:10Z', completed_at: '2026-12-18T10:00:11Z' },
+    { name: 'Run tests', number: 2, status: 'completed', conclusion: 'failure', started_at: null, completed_at: null },
+  ],
+  runner_name: 'GitHub Actions 2',
+};
+const WORKFLOWS = `${API}/repos/octo/hello-world/actions/workflows`;
+
+describe('createGitHubRest workflow runs', () => {
+  it('dispatches a workflow with its ref and string inputs', async () => {
+    const { http, gh } = setup([jsonResponse(204, undefined), jsonResponse(204, undefined)]);
+    const result = await gh.dispatchWorkflow(REF, 'repro.yml', 'main', { sha: 'ccc', command: 'npm test' });
+    assert.deepEqual(result, { ok: true, value: undefined });
+    assert.deepEqual([http.requests[0]?.method, http.requests[0]?.url], ['POST', `${WORKFLOWS}/repro.yml/dispatches`]);
+    assert.deepEqual(JSON.parse(http.requests[0]?.body ?? ''), { ref: 'main', inputs: { sha: 'ccc', command: 'npm test' } });
+    assert.ok((await gh.dispatchWorkflow(REF, 1234, 'refs/tags/v1.0.0')).ok);
+    assert.equal(http.requests[1]?.url, `${WORKFLOWS}/1234/dispatches`);
+    assert.deepEqual(JSON.parse(http.requests[1]?.body ?? ''), { ref: 'refs/tags/v1.0.0', inputs: {} });
+  });
+
+  it('never retries a dispatch after a 5xx or timeout, which may have started a run', async () => {
+    for (const reply of [jsonResponse(502, { message: 'Bad Gateway' }), new ForgeError('TIMEOUT', 'slow')]) {
+      const { http, gh } = setup([reply]);
+      const result = await gh.dispatchWorkflow(REF, 'repro.yml', 'main');
+      assert.ok(!result.ok);
+      assert.equal(result.error.code, reply instanceof ForgeError ? 'TIMEOUT' : 'UPSTREAM');
+      assert.equal(http.requests.length, 1);
+    }
+  });
+
+  it('retries a rate-limited dispatch, which GitHub refused before acting', async () => {
+    const { http, clock, gh } = setup([jsonResponse(429, { message: 'slow down' }, { 'retry-after': '3' }), jsonResponse(204, undefined)]);
+    assert.ok((await gh.dispatchWorkflow(REF, 'repro.yml', 'main')).ok);
+    assert.equal(http.requests.length, 2);
+    assert.deepEqual(clock.sleeps, [3000]);
+  });
+
+  it('passes through a 422 for an unknown input or ref without retrying', async () => {
+    const { http, gh } = setup([jsonResponse(422, { message: 'Unexpected inputs provided: ["x"]' })]);
+    const result = await gh.dispatchWorkflow(REF, 'repro.yml', 'main', { x: '1' });
+    assert.ok(!result.ok);
+    assert.equal(result.error.code, 'INVALID_INPUT');
+    assert.equal(result.error.details['githubMessage'], 'Unexpected inputs provided: ["x"]');
+    assert.equal(http.requests.length, 1);
+  });
+
+  it('accepts exactly 25 inputs and a payload of exactly 65,535 characters', async () => {
+    const { http, gh } = setup([jsonResponse(204, undefined), jsonResponse(204, undefined)]);
+    const many = Object.fromEntries(Array.from({ length: MAX_DISPATCH_INPUTS }, (_, i) => [`in${i}`, String(i)]));
+    assert.ok((await gh.dispatchWorkflow(REF, 'repro.yml', 'main', many)).ok);
+    // {"a":"…"} is 8 characters around the value.
+    const full = { a: 'x'.repeat(MAX_DISPATCH_INPUTS_CHARS - 8) };
+    assert.equal(JSON.stringify(full).length, MAX_DISPATCH_INPUTS_CHARS);
+    assert.ok((await gh.dispatchWorkflow(REF, 'repro.yml', 'main', full)).ok);
+    assert.equal(http.requests.length, 2);
+  });
+
+  it('refuses inputs past GitHub\'s limits and bad names before sending', async () => {
+    const { http, gh } = setup([]);
+    const tooMany = Object.fromEntries(Array.from({ length: MAX_DISPATCH_INPUTS + 1 }, (_, i) => [`in${i}`, 'v']));
+    const cases: [Record<string, unknown>, string][] = [
+      [tooMany, 'inputs'],
+      [{ a: 'x'.repeat(MAX_DISPATCH_INPUTS_CHARS + 1) }, 'inputs.a'],
+      [{ a: 'x'.repeat(MAX_DISPATCH_INPUTS_CHARS - 7) }, 'inputs'],
+      [{ a: 'x'.repeat(40_000), b: 'y'.repeat(40_000) }, 'inputs'],
+      [{ count: 3 }, 'inputs.count'],
+      [{ flag: true }, 'inputs.flag'],
+      [{ 'bad name': 'v' }, 'inputs'],
+      [{ '': 'v' }, 'inputs'],
+    ];
+    for (const [inputs, field] of cases) {
+      const result = await gh.dispatchWorkflow(REF, 'repro.yml', 'main', inputs as Record<string, string>);
+      assert.ok(!result.ok, field);
+      assert.equal(result.error.code, 'INVALID_INPUT');
+      assert.equal(result.error.details['field'], field);
+    }
+    for (const inputs of [null, ['a'], 'a=1']) {
+      const result = await gh.dispatchWorkflow(REF, 'repro.yml', 'main', inputs as unknown as Record<string, string>);
+      assert.ok(!result.ok);
+      assert.equal(result.error.details['field'], 'inputs');
+    }
+    assert.equal(http.requests.length, 0);
+  });
+
+  it('refuses bad workflow ids and refs before sending', async () => {
+    const { http, gh } = setup([]);
+    for (const workflow of ['../secrets.yml', 'ci', 'ci.yml/x', 'a b.yml', '', 0, 1.5, -2]) {
+      const result = await gh.dispatchWorkflow(REF, workflow, 'main');
+      assert.ok(!result.ok, String(workflow));
+      assert.equal(result.error.details['field'], 'workflow');
+    }
+    for (const gitRef of ['', '-main', 'a b', 'main\n', 'a:b', 'x'.repeat(1025), 7 as unknown as string]) {
+      const result = await gh.dispatchWorkflow(REF, 'ci.yaml', gitRef);
+      assert.ok(!result.ok, JSON.stringify(gitRef));
+      assert.equal(result.error.details['field'], 'gitRef');
+    }
+    const repo = await gh.dispatchWorkflow({ owner: 'octo', repo: '..' }, 'ci.yml', 'main');
+    assert.ok(!repo.ok);
+    assert.equal(repo.error.code, 'INVALID_INPUT');
+    assert.equal(http.requests.length, 0);
+  });
+
+  it('lists runs across pages with the event and created filters', async () => {
+    const page = (n: number) => `${API}/repositories/1/actions/workflows/9/runs?per_page=100&page=${n}`;
+    const { http, gh } = setup([
+      jsonResponse(200, { total_count: 4, workflow_runs: [run(4), run(3)] }, { link: `<${page(2)}>; rel="next"` }),
+      jsonResponse(200, { total_count: 4, workflow_runs: [run(2, { status: 'in_progress', conclusion: null })] }, { link: `<${page(3)}>; rel="next"` }),
+      jsonResponse(200, { total_count: 4, workflow_runs: [run(1, { name: null, head_branch: null })] }),
+    ]);
+    const result = await gh.listWorkflowRuns(REF, 'repro.yml', { event: 'workflow_dispatch', createdAfter: Date.parse('2026-12-18T10:00:00.750Z') });
+    assert.ok(result.ok);
+    assert.deepEqual(result.value.map((r) => [r.id, r.status, r.conclusion]), [[4, 'completed', 'success'], [3, 'completed', 'success'], [2, 'in_progress', null], [1, 'completed', 'success']]);
+    assert.equal('repository' in (result.value[0] ?? {}), false);
+    assert.equal(result.value[3]?.name, null);
+    const first = new URL(http.requests[0]?.url ?? '');
+    assert.equal(first.pathname, '/repos/octo/hello-world/actions/workflows/repro.yml/runs');
+    assert.deepEqual([...first.searchParams], [['per_page', '100'], ['event', 'workflow_dispatch'], ['created', '>=2026-12-18T10:00:00Z']]);
+    assert.deepEqual(http.requests.slice(1).map((r) => r.url), [page(2), page(3)]);
+  });
+
+  it('lists runs without filters and takes a Date for createdAfter', async () => {
+    const { http, gh } = setup([jsonResponse(200, { total_count: 0, workflow_runs: [] }), jsonResponse(200, { total_count: 0, workflow_runs: [] })]);
+    assert.deepEqual(await gh.listWorkflowRuns(REF, 77), { ok: true, value: [] });
+    assert.equal(http.requests[0]?.url, `${WORKFLOWS}/77/runs?per_page=100`);
+    assert.ok((await gh.listWorkflowRuns(REF, 'ci.yml', { createdAfter: new Date('2026-12-18T10:00:00Z') })).ok);
+    assert.equal(new URL(http.requests[1]?.url ?? '').searchParams.get('created'), '>=2026-12-18T10:00:00Z');
+  });
+
+  it('refuses bad run filters before sending', async () => {
+    const { http, gh } = setup([]);
+    const cases: [object, string][] = [
+      [{ event: 'push&status=x' }, 'event'],
+      [{ event: '' }, 'event'],
+      [{ createdAfter: Number.NaN }, 'createdAfter'],
+      [{ createdAfter: new Date('nope') }, 'createdAfter'],
+      [{ createdAfter: '2026-12-18' }, 'createdAfter'],
+    ];
+    for (const [options, field] of cases) {
+      const result = await gh.listWorkflowRuns(REF, 'ci.yml', options as never);
+      assert.ok(!result.ok, field);
+      assert.equal(result.error.details['field'], field);
+    }
+    assert.equal(http.requests.length, 0);
+  });
+
+  it('reports a runs page that is not wrapped in workflow_runs as UPSTREAM', async () => {
+    const { gh } = setup([jsonResponse(200, [run(1)])]);
+    const result = await gh.listWorkflowRuns(REF, 'ci.yml');
+    assert.ok(!result.ok);
+    assert.equal(result.error.code, 'UPSTREAM');
+    assert.match(result.error.message, /unexpected response shape/);
+  });
+
+  it('gets one run and retries it after a 5xx', async () => {
+    const { http, gh } = setup([jsonResponse(503, {}), jsonResponse(200, run(42))]);
+    const result = await gh.getWorkflowRun(REF, 42);
+    assert.ok(result.ok);
+    assert.deepEqual([result.value.id, result.value.display_title, result.value.html_url, result.value.created_at], [
+      42,
+      'repro 42',
+      'https://github.com/octo/hello-world/actions/runs/42',
+      '2026-12-18T10:00:05Z',
+    ]);
+    assert.deepEqual(http.requests.map((r) => r.url), [`${API}/repos/octo/hello-world/actions/runs/42`, `${API}/repos/octo/hello-world/actions/runs/42`]);
+    const missing = await setup([jsonResponse(404, { message: 'Not Found' })]).gh.getWorkflowRun(REF, 42);
+    assert.ok(!missing.ok);
+    assert.equal(missing.error.code, 'NOT_FOUND');
+    const bad = await gh.getWorkflowRun(REF, 0);
+    assert.ok(!bad.ok);
+    assert.equal(bad.error.code, 'INVALID_INPUT');
+  });
+
+  it('lists a run\'s jobs and steps across pages', async () => {
+    const page2 = `${API}/repositories/1/actions/runs/42/jobs?per_page=100&page=2`;
+    const { http, gh } = setup([
+      jsonResponse(200, { total_count: 2, jobs: [job] }, { link: `<${page2}>; rel="next"` }),
+      jsonResponse(200, { total_count: 2, jobs: [{ ...job, id: 502, name: 'lint', status: 'queued', conclusion: null, html_url: null, started_at: null, completed_at: null, steps: [] }] }),
+    ]);
+    const result = await gh.listRunJobs(REF, 42);
+    assert.ok(result.ok);
+    assert.deepEqual(result.value.map((j) => [j.id, j.name, j.status, j.conclusion]), [[501, 'build', 'completed', 'failure'], [502, 'lint', 'queued', null]]);
+    assert.deepEqual(result.value[0]?.steps?.map((s) => [s.number, s.name, s.conclusion]), [[1, 'Set up job', 'success'], [2, 'Run tests', 'failure']]);
+    assert.equal('runner_name' in (result.value[0] ?? {}), false);
+    assert.deepEqual(http.requests.map((r) => r.url), [`${API}/repos/octo/hello-world/actions/runs/42/jobs?per_page=100`, page2]);
   });
 });
 
