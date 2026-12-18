@@ -158,7 +158,7 @@ export async function runNodeVersion(cwd: string): Promise<Result<string, ForgeE
 }
 ```
 
-`dockerRunArgs({ image, command, args, cwd, env, policy })` builds the `docker run` arguments for the same kind of run inside a container, with no I/O: no network, a read-only root with a capped `/tmp`, all capabilities dropped, `no-new-privileges`, process, memory and CPU caps, a non-root user and the work directory mounted read-only at `/work` (each loosened only by an explicit `policy` field). The image must be pinned by `sha256` digest unless `policy.allowTags` is set. Environment values never appear in the arguments: each name is passed as `--env=NAME`, and the result's `env` is meant for the `docker` process's own environment.
+`dockerRunArgs({ image, command, args, cwd, env, policy })` builds the `docker run` arguments for the same kind of run inside a container, with no I/O: no network, a read-only root with a capped `/tmp`, all capabilities dropped, `no-new-privileges`, process, memory and CPU caps, a non-root user and the work directory mounted read-only at `/work` (each loosened only by an explicit `policy` field). The image must be pinned by `sha256` digest unless `policy.allowTags` is set. Environment values never appear in the arguments: each name is passed as `--env=NAME`, and the result's `env` is meant for the `docker` process's own environment. `HOME` is always `/tmp`, the only writable place outside `/work`; callers cannot set it, because the `docker` CLI reads its own config directory from `HOME`.
 
 Run webhook handlers on a queue with retries and a dead-letter list:
 

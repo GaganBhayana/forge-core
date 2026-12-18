@@ -39,6 +39,13 @@ export const DEFAULT_DOCKER_POLICY: Readonly<Required<DockerPolicy>> = Object.fr
 export const DOCKER_WORKDIR = '/work';
 
 /**
+ * The container's `HOME`. The root filesystem is read-only and callers cannot pass `HOME`
+ * (it is in {@link RESERVED_DOCKER_ENV}), so it points at the writable `/tmp` tmpfs where
+ * tools can keep caches and config (`~/.cache`, `~/.npm`, `~/.gitconfig`).
+ */
+export const DOCKER_HOME = '/tmp';
+
+/**
  * Environment names {@link dockerRunArgs} refuses: values are handed to the `docker`
  * CLI through its own environment, so these would reconfigure the CLI (which daemon
  * it talks to, its config directory, proxies) or, for the dynamic loader's `LD_*`
@@ -76,7 +83,10 @@ export interface DockerRunSpec {
 
 /** What {@link dockerRunArgs} produces. */
 export interface DockerRunArgs {
-  /** Arguments for the `docker` executable, starting with `run`. Holds no environment values. */
+  /**
+   * Arguments for the `docker` executable, starting with `run`. Holds no caller environment
+   * values; the only value it sets is the fixed `HOME` ({@link DOCKER_HOME}).
+   */
   readonly args: string[];
   /** The container name, for example to `docker kill` it on timeout. */
   readonly name: string;
@@ -115,8 +125,9 @@ const FORBIDDEN_TREES = ['/run', '/var/run', '/proc', '/sys', '/dev'];
  * says `'default'`), `--read-only`, a size-capped `/tmp` tmpfs, `--cap-drop=ALL`,
  * `--security-opt=no-new-privileges`, `--pids-limit`, `--memory` and an equal
  * `--memory-swap`, `--cpus`, a non-root numeric `--user`, the work directory as a
- * `--mount` bind at `/work` (read-only unless `writable`), `--workdir=/work`, `--name`
- * and `--entrypoint=<command>`. Each env entry becomes `--env=NAME`, never `NAME=value`.
+ * `--mount` bind at `/work` (read-only unless `writable`), `--workdir=/work`, a fixed
+ * `--env=HOME=/tmp` (see {@link DOCKER_HOME}), `--name` and `--entrypoint=<command>`.
+ * Each caller env entry becomes `--env=NAME`, never `NAME=value`.
  * Every option carries its value after `=`, so no value can be read as another option.
  * Never emitted: `--privileged`, host PID, IPC or network namespaces, or added capabilities.
  *
@@ -159,6 +170,7 @@ export function dockerRunArgs(spec: DockerRunSpec): Result<DockerRunArgs, ForgeE
     `--user=${policy.user}`,
     `--mount=${mount}`,
     `--workdir=${DOCKER_WORKDIR}`,
+    `--env=HOME=${DOCKER_HOME}`,
     ...Object.keys(env).map((key) => `--env=${key}`),
     `--entrypoint=${spec.command}`,
     spec.image,

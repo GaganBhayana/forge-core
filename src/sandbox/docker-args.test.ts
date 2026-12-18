@@ -49,6 +49,7 @@ describe('dockerRunArgs default policy', () => {
       '--user=65534:65534',
       '--mount=type=bind,source=/home/u/repo,target=/work,readonly',
       '--workdir=/work',
+      '--env=HOME=/tmp',
       '--entrypoint=node',
       IMAGE,
       'test.js',
@@ -203,7 +204,7 @@ describe('dockerRunArgs environment', () => {
     assert.notEqual(result.env, env);
     assert.deepEqual(
       result.args.filter((arg) => arg.startsWith('--env')),
-      ['--env=CI', '--env=NODE_OPTIONS', '--env=_X1'],
+      ['--env=HOME=/tmp', '--env=CI', '--env=NODE_OPTIONS', '--env=_X1'],
     );
   });
 
@@ -222,7 +223,9 @@ describe('dockerRunArgs environment', () => {
     for (const value of Object.values(env)) {
       for (const arg of args) assert.ok(!arg.includes(value), `${JSON.stringify(value)} leaked into ${JSON.stringify(arg)}`);
     }
-    for (const arg of args.filter((a) => a.startsWith('--env'))) assert.match(arg, /^--env=[A-Z_][A-Z0-9_]*$/);
+    const envArgs = args.filter((a) => a.startsWith('--env'));
+    assert.equal(envArgs[0], '--env=HOME=/tmp');
+    for (const arg of envArgs.slice(1)) assert.match(arg, /^--env=[A-Z_][A-Z0-9_]*$/);
   });
 
   const badNames = ['path', 'Path', '1ABC', 'A-B', 'A B', 'A=B', '', 'A\nB', '__proto__', 'ÄB', 'A.B', '--privileged'];
@@ -242,6 +245,15 @@ describe('dockerRunArgs environment', () => {
       assert.ok(!error.message.includes('attacker'));
     });
   }
+
+  it('gives the container a writable HOME on the /tmp tmpfs under any policy', () => {
+    for (const policy of [{}, { writable: true }, { user: '1000:1000', tmpfsBytes: 1024 }] as DockerPolicy[]) {
+      const { args } = build({ policy });
+      assert.equal(args.filter((arg) => arg.startsWith('--env=HOME')).length, 1);
+      assert.ok(args.includes('--env=HOME=/tmp'));
+      assert.ok(args.some((arg) => arg.startsWith('--tmpfs=/tmp:rw,')));
+    }
+  });
 
   it('lists the loader prefix among the reserved names', () => {
     assert.ok(RESERVED_DOCKER_ENV.includes('LD_*'));
