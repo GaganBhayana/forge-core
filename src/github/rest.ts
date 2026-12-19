@@ -197,8 +197,14 @@ export interface GitHubRest {
     gitRef: string,
     inputs?: Readonly<Record<string, string>>,
   ): Promise<Result<void, ForgeError>>;
-  /** Runs of one workflow, newest first, following `Link` pagination 100 runs at a time. */
+  /**
+   * Runs of one workflow, newest first, following `Link` pagination 100 runs at a time.
+   * Pass a recent `createdAfter` to find a fresh run: without it, a workflow with more than
+   * `maxPages` × 100 runs is `UPSTREAM` (too many pages) rather than a list, and with filters
+   * GitHub itself returns at most 1,000 runs per search, leaving older matches out.
+   */
   listWorkflowRuns(ref: RepoRef, workflow: WorkflowId, options?: ListWorkflowRunsOptions): Promise<Result<WorkflowRun[], ForgeError>>;
+  /** Reads one workflow run by id, whatever workflow it belongs to; an unknown id is `NOT_FOUND`. */
   getWorkflowRun(ref: RepoRef, runId: number): Promise<Result<WorkflowRun, ForgeError>>;
   /** Jobs of a run's latest attempt, with their steps, following `Link` pagination. */
   listRunJobs(ref: RepoRef, runId: number): Promise<Result<WorkflowJob[], ForgeError>>;
@@ -206,7 +212,11 @@ export interface GitHubRest {
 
 /** Most inputs a `workflow_dispatch` accepts (GitHub's limit). */
 export const MAX_DISPATCH_INPUTS = 25;
-/** Longest `workflow_dispatch` inputs payload GitHub accepts, in characters; each value is a string within it. */
+/**
+ * Longest `workflow_dispatch` inputs payload GitHub accepts: the whole `inputs` object as
+ * JSON, in characters, with names, quotes and escapes counted. One value alone is therefore
+ * a few characters shorter at most (65,527 for an input named `a`).
+ */
 export const MAX_DISPATCH_INPUTS_CHARS = 65_535;
 
 const DEFAULT_BASE_URL = 'https://api.github.com';

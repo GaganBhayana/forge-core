@@ -532,6 +532,17 @@ describe('createGitHubRest workflow runs', () => {
     assert.equal(new URL(http.requests[1]?.url ?? '').searchParams.get('created'), '>=2026-12-18T10:00:00Z');
   });
 
+  it('reports a workflow with more runs than maxPages pages as UPSTREAM, as documented', async () => {
+    const next = { link: `<${API}/repositories/1/actions/workflows/9/runs?per_page=100&page=2>; rel="next"` };
+    const page = jsonResponse(200, { total_count: 300, workflow_runs: [run(1)] }, next);
+    const { http, gh } = setup([page, page], { maxPages: 2 });
+    const result = await gh.listWorkflowRuns(REF, 'ci.yml');
+    assert.ok(!result.ok);
+    assert.equal(result.error.code, 'UPSTREAM');
+    assert.match(result.error.message, /more than 2 pages/);
+    assert.equal(http.requests.length, 2);
+  });
+
   it('refuses bad run filters before sending', async () => {
     const { http, gh } = setup([]);
     const cases: [object, string][] = [
