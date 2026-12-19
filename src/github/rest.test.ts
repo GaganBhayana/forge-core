@@ -532,6 +532,14 @@ describe('createGitHubRest workflow runs', () => {
     assert.equal(new URL(http.requests[1]?.url ?? '').searchParams.get('created'), '>=2026-12-18T10:00:00Z');
   });
 
+  it('accepts createdAfter from 1970 to the end of 9999 as a four-digit-year time', async () => {
+    const empty = () => jsonResponse(200, { total_count: 0, workflow_runs: [] });
+    const { http, gh } = setup([empty(), empty()]);
+    assert.ok((await gh.listWorkflowRuns(REF, 'ci.yml', { createdAfter: 0 })).ok);
+    assert.ok((await gh.listWorkflowRuns(REF, 'ci.yml', { createdAfter: 253_402_300_799_999 })).ok);
+    assert.deepEqual(http.requests.map((r) => new URL(r.url).searchParams.get('created')), ['>=1970-01-01T00:00:00Z', '>=9999-12-31T23:59:59Z']);
+  });
+
   it('reports a workflow with more runs than maxPages pages as UPSTREAM, as documented', async () => {
     const next = { link: `<${API}/repositories/1/actions/workflows/9/runs?per_page=100&page=2>; rel="next"` };
     const page = jsonResponse(200, { total_count: 300, workflow_runs: [run(1)] }, next);
@@ -551,6 +559,10 @@ describe('createGitHubRest workflow runs', () => {
       [{ createdAfter: Number.NaN }, 'createdAfter'],
       [{ createdAfter: new Date('nope') }, 'createdAfter'],
       [{ createdAfter: '2026-12-18' }, 'createdAfter'],
+      [{ createdAfter: -1 }, 'createdAfter'],
+      [{ createdAfter: 253_402_300_800_000 }, 'createdAfter'],
+      [{ createdAfter: 8.64e15 }, 'createdAfter'],
+      [{ createdAfter: new Date('-000001-12-31T00:00:00Z') }, 'createdAfter'],
     ];
     for (const [options, field] of cases) {
       const result = await gh.listWorkflowRuns(REF, 'ci.yml', options as never);

@@ -111,7 +111,7 @@ export type WorkflowId = string | number;
 export interface ListWorkflowRunsOptions {
   /** Only runs started by this event, such as `workflow_dispatch`. */
   readonly event?: string;
-  /** Only runs created at or after this time (epoch ms or a `Date`), compared to the second. */
+  /** Only runs created at or after this time (epoch ms or a `Date`, 1970 to the end of 9999), compared to the second. */
   readonly createdAfter?: number | Date;
 }
 
@@ -227,6 +227,8 @@ const SECONDARY_LIMIT_WAIT_MS = 60_000;
 const WORKFLOW_FILE = /^[A-Za-z0-9_.-]{1,255}\.ya?ml$/;
 const INPUT_NAME = /^[A-Za-z_][A-Za-z0-9_-]{0,99}$/;
 const EVENT_NAME = /^[a-z_]{1,64}$/;
+// 9999-12-31T23:59:59.999Z, the last time toISOString() writes with a four-digit year.
+const LAST_FOUR_DIGIT_YEAR_MS = 253_402_300_799_999;
 // Characters git refuses in ref names, plus whitespace and controls.
 const BAD_REF = /[\s\u0000-\u001f\u007f~^:?*[\\]/;
 
@@ -495,7 +497,10 @@ function runsQuery(options: ListWorkflowRunsOptions): Result<string, ForgeError>
   }
   if (options.createdAfter !== undefined) {
     const ms = options.createdAfter instanceof Date ? options.createdAfter.getTime() : options.createdAfter;
-    if (typeof ms !== 'number' || !Number.isFinite(ms) || Math.abs(ms) > 8.64e15) return invalid('createdAfter', 'createdAfter must be a valid time');
+    // Outside 1970..9999 toISOString() gives an expanded year (+010000-…), not GitHub's date syntax.
+    if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0 || ms > LAST_FOUR_DIGIT_YEAR_MS) {
+      return invalid('createdAfter', 'createdAfter must be a time from 1970 to the end of 9999');
+    }
     // GitHub's search syntax; the time is cut to the second, so a run created in the same second is kept.
     query.set('created', `>=${new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z')}`);
   }
