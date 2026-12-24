@@ -54,6 +54,40 @@ const checkRunSchema = object({
   conclusion: nullable(string()),
   html_url: optional(nullable(string())),
 });
+const workflowRunSchema = object({
+  id: int(),
+  name: optional(nullable(string())),
+  display_title: string(),
+  status: nullable(string()),
+  conclusion: nullable(string()),
+  event: string(),
+  head_branch: nullable(string()),
+  head_sha: string(),
+  run_attempt: optional(int()),
+  html_url: string(),
+  created_at: string(),
+});
+const workflowStepSchema = object({
+  name: string(),
+  number: int(),
+  status: string(),
+  conclusion: nullable(string()),
+  started_at: optional(nullable(string())),
+  completed_at: optional(nullable(string())),
+});
+const workflowJobSchema = object({
+  id: int(),
+  run_id: int(),
+  name: string(),
+  status: string(),
+  conclusion: nullable(string()),
+  html_url: nullable(string()),
+  started_at: optional(nullable(string())),
+  completed_at: optional(nullable(string())),
+  steps: optional(array(workflowStepSchema)),
+});
+const workflowRunsPageSchema = object({ workflow_runs: array(workflowRunSchema) });
+const workflowJobsPageSchema = object({ jobs: array(workflowJobSchema) });
 
 /** A pull request, trimmed to the fields forge-core reads. */
 export type PullRequest = Infer<typeof pullRequestSchema>;
@@ -65,6 +99,21 @@ export type IssueComment = Infer<typeof issueCommentSchema>;
 export type PullRequestReview = Infer<typeof reviewSchema>;
 /** A check run, trimmed to the fields forge-core reads. */
 export type CheckRun = Infer<typeof checkRunSchema>;
+/** A GitHub Actions workflow run, trimmed to the fields forge-core reads. `status` is `queued`, `in_progress`, `completed` and so on. */
+export type WorkflowRun = Infer<typeof workflowRunSchema>;
+/** One job of a workflow run, with its steps. */
+export type WorkflowJob = Infer<typeof workflowJobSchema>;
+
+/** A workflow file name in `.github/workflows` (such as `repro.yml`) or the workflow's numeric id. */
+export type WorkflowId = string | number;
+
+/** Filters for {@link GitHubRest.listWorkflowRuns}. */
+export interface ListWorkflowRunsOptions {
+  /** Only runs started by this event, such as `workflow_dispatch`. */
+  readonly event?: string;
+  /** Only runs created at or after this time (epoch ms or a `Date`, 1970 to the end of 9999), compared to the second. */
+  readonly createdAfter?: number | Date;
+}
 
 /** One inline comment in a review. `line` is a line number in the file, not a diff position. */
 export interface ReviewComment {
@@ -135,13 +184,53 @@ export interface GitHubRest {
   createCheckRun(ref: RepoRef, input: CreateCheckRunInput): Promise<Result<CheckRun, ForgeError>>;
   /** Updates a check run; annotations are appended to its existing ones, 50 per request, as in `createCheckRun`. */
   updateCheckRun(ref: RepoRef, checkRunId: number, input: UpdateCheckRunInput): Promise<Result<CheckRun, ForgeError>>;
+  /**
+   * Starts a `workflow_dispatch` run of a workflow on a branch, tag or ref. At most
+   * {@link MAX_DISPATCH_INPUTS} inputs, all strings, with the inputs object at most
+   * {@link MAX_DISPATCH_INPUTS_CHARS} characters as JSON. Only `RATE_LIMITED` is
+   * retried: after a 5xx or timeout the run may have started, and a retry could start two.
+   * GitHub does not return the run; find it with {@link GitHubRest.listWorkflowRuns}.
+   */
+  dispatchWorkflow(
+    ref: RepoRef,
+    workflow: WorkflowId,
+    gitRef: string,
+    inputs?: Readonly<Record<string, string>>,
+  ): Promise<Result<void, ForgeError>>;
+  /**
+   * Runs of one workflow, newest first, following `Link` pagination 100 runs at a time.
+   * Pass a recent `createdAfter` to find a fresh run: without it, a workflow with more than
+   * `maxPages` × 100 runs is `UPSTREAM` (too many pages) rather than a list, and with filters
+   * GitHub itself returns at most 1,000 runs per search, leaving older matches out.
+   */
+  listWorkflowRuns(ref: RepoRef, workflow: WorkflowId, options?: ListWorkflowRunsOptions): Promise<Result<WorkflowRun[], ForgeError>>;
+  /** Reads one workflow run by id, whatever workflow it belongs to; an unknown id is `NOT_FOUND`. */
+  getWorkflowRun(ref: RepoRef, runId: number): Promise<Result<WorkflowRun, ForgeError>>;
+  /** Jobs of a run's latest attempt, with their steps, following `Link` pagination. */
+  listRunJobs(ref: RepoRef, runId: number): Promise<Result<WorkflowJob[], ForgeError>>;
 }
+
+/** Most inputs a `workflow_dispatch` accepts (GitHub's limit). */
+export const MAX_DISPATCH_INPUTS = 25;
+/**
+ * Longest `workflow_dispatch` inputs payload GitHub accepts: the whole `inputs` object as
+ * JSON, in characters, with names, quotes and escapes counted. One value alone is therefore
+ * a few characters shorter at most (65,527 for an input named `a`).
+ */
+export const MAX_DISPATCH_INPUTS_CHARS = 65_535;
 
 const DEFAULT_BASE_URL = 'https://api.github.com';
 const API_VERSION = '2022-11-28';
 const NAME = /^[A-Za-z0-9_.-]{1,100}$/;
 const MAX_GITHUB_MESSAGE = 200;
 const SECONDARY_LIMIT_WAIT_MS = 60_000;
+const WORKFLOW_FILE = /^[A-Za-z0-9_.-]{1,255}\.ya?ml$/;
+const INPUT_NAME = /^[A-Za-z_][A-Za-z0-9_-]{0,99}$/;
+const EVENT_NAME = /^[a-z_]{1,64}$/;
+// 9999-12-31T23:59:59.999Z, the last time toISOString() writes with a four-digit year.
+const LAST_FOUR_DIGIT_YEAR_MS = 253_402_300_799_999;
+// Characters git refuses in ref names, plus whitespace and controls.
+const BAD_REF = /[\s\u0000-\u001f\u007f~^:?*[\\]/;
 
 /**
  * Creates a GitHub REST client over an {@link HttpClient}.
@@ -234,18 +323,24 @@ export function createGitHubRest(options: GitHubRestOptions): GitHubRest {
     return response.ok ? decode(response.value, schema, describeTarget({ method, url })) : response;
   }
 
-  async function paginate<T>(path: string, item: Schema<T>): Promise<Result<T[], ForgeError>> {
-    const items: T[] = [];
-    let url: string | undefined = `${root}${path}?per_page=100`;
+  /** Follows `Link` pagination; `items` picks the list out of a page (GitHub wraps some lists in an object). */
+  async function paginate<P, T>(
+    path: string,
+    pageSchema: Schema<P>,
+    items: (page: P) => readonly T[],
+    query = '',
+  ): Promise<Result<T[], ForgeError>> {
+    const all: T[] = [];
+    let url: string | undefined = `${root}${path}?per_page=100${query === '' ? '' : `&${query}`}`;
     for (let page = 1; url !== undefined; page++) {
       if (page > maxPages) {
         return err(new ForgeError('UPSTREAM', `${describeTarget({ method: 'GET', url })}: more than ${maxPages} pages`));
       }
       const response = await send('GET', url);
       if (!response.ok) return response;
-      const decoded = decode(response.value, array(item), describeTarget({ method: 'GET', url }));
+      const decoded = decode(response.value, pageSchema, describeTarget({ method: 'GET', url }));
       if (!decoded.ok) return decoded;
-      items.push(...decoded.value);
+      all.push(...items(decoded.value));
       const link = parseLinkHeader(response.value.headers['link'] ?? '')['next'];
       // RFC 8288 allows a relative target; resolve it against the page it came from.
       const next: string | undefined = link === undefined ? undefined : resolveUrl(link, url);
@@ -254,7 +349,7 @@ export function createGitHubRest(options: GitHubRestOptions): GitHubRest {
       }
       url = next;
     }
-    return ok(items);
+    return ok(all);
   }
 
   /** Sends the first check run request, then each further annotation batch as a PATCH that is not blindly retried. */
@@ -295,11 +390,11 @@ export function createGitHubRest(options: GitHubRestOptions): GitHubRest {
     },
     async listPullRequestFiles(ref, number) {
       const path = repoPath(ref, 'pulls', number);
-      return path.ok ? paginate(`${path.value}/files`, pullRequestFileSchema) : path;
+      return path.ok ? paginate(`${path.value}/files`, array(pullRequestFileSchema), (page) => page) : path;
     },
     async listIssueComments(ref, issueNumber) {
       const path = repoPath(ref, 'issues', issueNumber);
-      return path.ok ? paginate(`${path.value}/comments`, issueCommentSchema) : path;
+      return path.ok ? paginate(`${path.value}/comments`, array(issueCommentSchema), (page) => page) : path;
     },
     async createIssueComment(ref, issueNumber, body) {
       const path = repoPath(ref, 'issues', issueNumber);
@@ -332,7 +427,84 @@ export function createGitHubRest(options: GitHubRestOptions): GitHubRest {
     },
     createCheckRun: (ref, input) => writeCheckRun(ref, undefined, input),
     updateCheckRun: (ref, checkRunId, input) => writeCheckRun(ref, checkRunId, input),
+    async dispatchWorkflow(ref, workflow, gitRef, inputs = {}) {
+      const path = workflowPath(ref, workflow);
+      if (!path.ok) return path;
+      const payload = dispatchPayload(gitRef, inputs);
+      if (!payload.ok) return payload;
+      const sent = await send('POST', `${root}${path.value}/dispatches`, payload.value);
+      return sent.ok ? ok(undefined) : sent;
+    },
+    async listWorkflowRuns(ref, workflow, options = {}) {
+      const path = workflowPath(ref, workflow);
+      if (!path.ok) return path;
+      const query = runsQuery(options);
+      if (!query.ok) return query;
+      return paginate(`${path.value}/runs`, workflowRunsPageSchema, (page) => page.workflow_runs, query.value);
+    },
+    async getWorkflowRun(ref, runId) {
+      const path = repoPath(ref, 'actions/runs', runId);
+      return path.ok ? call('GET', path.value, workflowRunSchema) : path;
+    },
+    async listRunJobs(ref, runId) {
+      const path = repoPath(ref, 'actions/runs', runId);
+      return path.ok ? paginate(`${path.value}/jobs`, workflowJobsPageSchema, (page) => page.jobs) : path;
+    },
   };
+}
+
+function invalid(field: string, message: string): Err<ForgeError> {
+  return err(new ForgeError('INVALID_INPUT', message, { details: { field } }));
+}
+
+function workflowPath(ref: RepoRef, workflow: WorkflowId): Result<string, ForgeError> {
+  const base = repoBase(ref);
+  if (!base.ok) return base;
+  const valid =
+    typeof workflow === 'number' ? Number.isSafeInteger(workflow) && workflow >= 1 : typeof workflow === 'string' && WORKFLOW_FILE.test(workflow);
+  if (!valid) return invalid('workflow', 'workflow must be a .yml or .yaml file name or a positive workflow id');
+  return ok(`${base.value}/actions/workflows/${encodeURIComponent(String(workflow))}`);
+}
+
+function dispatchPayload(gitRef: string, inputs: Readonly<Record<string, string>>): Result<Record<string, unknown>, ForgeError> {
+  if (typeof gitRef !== 'string' || gitRef === '' || gitRef.length > 1024 || gitRef.startsWith('-') || BAD_REF.test(gitRef)) {
+    return invalid('gitRef', 'gitRef must be a branch, tag or ref name');
+  }
+  if (typeof inputs !== 'object' || inputs === null || Array.isArray(inputs)) return invalid('inputs', 'inputs must be an object');
+  const entries = Object.entries(inputs);
+  if (entries.length > MAX_DISPATCH_INPUTS) {
+    return invalid('inputs', `at most ${MAX_DISPATCH_INPUTS} inputs are allowed, got ${entries.length}`);
+  }
+  for (const [name, value] of entries) {
+    if (!INPUT_NAME.test(name)) return invalid('inputs', 'input names must be letters, digits, - or _ and start with a letter or _');
+    if (typeof value !== 'string') return invalid(`inputs.${name}`, `input ${name} must be a string`);
+    if (value.length > MAX_DISPATCH_INPUTS_CHARS) {
+      return invalid(`inputs.${name}`, `input ${name} is longer than ${MAX_DISPATCH_INPUTS_CHARS} characters`);
+    }
+  }
+  const body = Object.fromEntries(entries);
+  if (JSON.stringify(body).length > MAX_DISPATCH_INPUTS_CHARS) {
+    return invalid('inputs', `inputs are longer than ${MAX_DISPATCH_INPUTS_CHARS} characters as JSON`);
+  }
+  return ok({ ref: gitRef, inputs: body });
+}
+
+function runsQuery(options: ListWorkflowRunsOptions): Result<string, ForgeError> {
+  const query = new URLSearchParams();
+  if (options.event !== undefined) {
+    if (typeof options.event !== 'string' || !EVENT_NAME.test(options.event)) return invalid('event', 'event must be an event name such as workflow_dispatch');
+    query.set('event', options.event);
+  }
+  if (options.createdAfter !== undefined) {
+    const ms = options.createdAfter instanceof Date ? options.createdAfter.getTime() : options.createdAfter;
+    // Outside 1970..9999 toISOString() gives an expanded year (+010000-…), not GitHub's date syntax.
+    if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0 || ms > LAST_FOUR_DIGIT_YEAR_MS) {
+      return invalid('createdAfter', 'createdAfter must be a time from 1970 to the end of 9999');
+    }
+    // GitHub's search syntax; the time is cut to the second, so a run created in the same second is kept.
+    query.set('created', `>=${new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z')}`);
+  }
+  return ok(query.toString());
 }
 
 function annotationCount(body: Record<string, unknown>): number {
