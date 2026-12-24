@@ -1,6 +1,7 @@
 import { ForgeError } from '../util/errors.ts';
 import { err, ok, type Result } from '../util/result.ts';
 import { DEFAULT_DOCKER_POLICY, dockerRunArgs, type DockerPolicy } from './docker-args.ts';
+import { assertCollectOptions, withArtifacts } from './collect.ts';
 import { createLocalRunner } from './local.ts';
 import type { RunNetwork, RunOptions, RunOutput, Runner } from './types.ts';
 
@@ -72,6 +73,11 @@ export interface DockerRunnerOptions {
  *   Docker's error line and nothing else can still pass for a start failure. Errors
  *   keep Docker's message, cut to 2,000 characters, in `details.stderr`.
  *
+ * With `collect`, the files under `cwd/<dir>` on the host are read after the container
+ * has ended (after `docker kill` when the run timed out); the command can write there only
+ * with `policy.writable`. The `collect` option is not passed to the `local` runner, and no
+ * files are read when Docker failed to start the container or could not stop it.
+ *
  * Invalid input that {@link dockerRunArgs} reports (a bad image, env name or `cwd`)
  * comes back as its `INVALID_INPUT` error before anything starts, and so does a
  * `policy.network` other than `'none'` or `'default'` (`details.field: 'policy.network'`),
@@ -87,6 +93,7 @@ export function createDockerRunner(options: DockerRunnerOptions): Runner {
 
   return {
     async run(command, args, runOptions) {
+      if (runOptions.collect !== undefined) assertCollectOptions(runOptions.collect);
       const requested = runOptions.network;
       if (requested !== undefined && requested !== 'none' && requested !== 'default') {
         throw new TypeError(`network must be 'none' or 'default', got ${JSON.stringify(requested)}`);
@@ -124,9 +131,12 @@ export function createDockerRunner(options: DockerRunnerOptions): Runner {
       };
       const result = await local.run(docker, built.value.args, cliOptions);
       if (!result.ok) return result;
-      if (result.value.timedOut) return killAfterTimeout(local, docker, built.value.name, runOptions.cwd, result.value);
+      if (result.value.timedOut) {
+        const killed = await killAfterTimeout(local, docker, built.value.name, runOptions.cwd, result.value);
+        return withArtifacts(killed, runOptions);
+      }
       const failure = startFailure(result.value, options.image, command);
-      return failure === undefined ? result : err(failure);
+      return failure === undefined ? withArtifacts(result, runOptions) : err(failure);
     },
   };
 }

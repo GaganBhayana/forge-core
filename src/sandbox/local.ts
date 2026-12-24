@@ -4,6 +4,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { systemClock, type Clock } from '../util/clock.ts';
 import { ForgeError, type ErrorCode } from '../util/errors.ts';
 import { err, ok, type Result } from '../util/result.ts';
+import { assertCollectOptions, withArtifacts } from './collect.ts';
 import type { RunOptions, RunOutput, Runner } from './types.ts';
 
 /** Timeout used when a run does not set `timeoutMs`. */
@@ -49,6 +50,11 @@ export interface LocalRunnerOptions {
  * The command shares the host's network. A run with `network: 'none'` is refused
  * with `INVALID_INPUT` before anything starts, since this runner cannot take the
  * network away; `'default'` and leaving it out both run normally.
+ *
+ * With `collect`, the files under `cwd/<dir>` are read once the run has ended (see
+ * {@link collectArtifacts}). A process that left the group can still be changing them
+ * then; files are opened without following symlinks and checked against what was listed,
+ * but the local runner is not an isolation boundary.
  */
 export function createLocalRunner(options: LocalRunnerOptions = {}): Runner {
   const inheritEnv = options.inheritEnv ?? [];
@@ -69,7 +75,8 @@ export function createLocalRunner(options: LocalRunnerOptions = {}): Runner {
       const env = buildChildEnv(inheritEnv, parentEnv, runOptions.env ?? {});
       const cwdError = await checkCwd(runOptions.cwd);
       if (cwdError !== undefined) return err(cwdError);
-      return spawnAndCollect(command, args, { cwd: runOptions.cwd, env, ...limits, clock });
+      const result = await spawnAndCollect(command, args, { cwd: runOptions.cwd, env, ...limits, clock });
+      return withArtifacts(result, runOptions);
     },
   };
 }
@@ -98,6 +105,7 @@ function validateRun(command: string, args: readonly string[], options: RunOptio
   if (options.network !== undefined && options.network !== 'none' && options.network !== 'default') {
     throw new TypeError(`network must be 'none' or 'default', got ${JSON.stringify(options.network)}`);
   }
+  if (options.collect !== undefined) assertCollectOptions(options.collect);
   const maxOutputBytes = options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
   if (!Number.isSafeInteger(maxOutputBytes) || maxOutputBytes < 0) {
     throw new RangeError(`maxOutputBytes must be a non-negative integer, got ${maxOutputBytes}`);

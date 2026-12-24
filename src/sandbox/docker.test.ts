@@ -388,3 +388,63 @@ describe('createDockerRunner with Docker', () => {
     });
   });
 });
+
+describe('createDockerRunner collect', () => {
+  async function jobDir(t: TestContext): Promise<string> {
+    const cwd = await realpath(await mkdtemp(join(tmpdir(), 'forge-docker-collect-')));
+    t.after(() => rm(cwd, { recursive: true, force: true }));
+    return cwd;
+  }
+
+  async function writeArtifact(cwd: string): Promise<void> {
+    const { mkdir, writeFile } = await import('node:fs/promises');
+    await mkdir(join(cwd, 'out'));
+    await writeFile(join(cwd, 'out', 'report.json'), '{"ok":true}');
+  }
+
+  it('reads the collect directory on the host after the container ends', async (t) => {
+    const cwd = await jobDir(t);
+    const fake = new FakeRunner();
+    // The fake "container" writes into the mounted work directory while it runs.
+    const local: Runner = {
+      run: async (command, args, options) => {
+        await writeArtifact(cwd);
+        return fake.run(command, args, options);
+      },
+    };
+    const runner = createDockerRunner({ image: IMAGE, local, policy: { writable: true } });
+    const out = value(await runner.run('make', ['report'], { cwd, collect: { dir: 'out', maxFiles: 5, maxBytes: 1000 } }));
+    assert.deepEqual(out.artifacts?.map((a) => [a.path, Buffer.from(a.bytes).toString()]), [['report.json', '{"ok":true}']]);
+    assert.equal(out.artifactReport?.limit, null);
+    assert.equal(fake.calls.length, 1);
+    assert.equal('collect' in (fake.calls[0]?.options ?? {}), false, 'collect must not reach the docker CLI run');
+  });
+
+  it('collects after docker kill when the run timed out', async (t) => {
+    const cwd = await jobDir(t);
+    await writeArtifact(cwd);
+    const fake = new FakeRunner([{ timedOut: true, exitCode: null, signal: 'SIGKILL' }, { exitCode: 0 }]);
+    const runner = createDockerRunner({ image: IMAGE, local: fake });
+    const out = value(await runner.run('sleep', ['99'], { cwd, collect: { dir: 'out', maxFiles: 5, maxBytes: 1000 } }));
+    assert.equal(out.timedOut, true);
+    assert.equal(fake.calls[1]?.args[0], 'kill');
+    assert.equal(out.artifacts?.length, 1);
+  });
+
+  it('does not collect when the container could not start or be stopped', async (t) => {
+    const cwd = await jobDir(t);
+    await writeArtifact(cwd);
+    const collect = { dir: 'out', maxFiles: 5, maxBytes: 1000 };
+    const notStarted = new FakeRunner([{ exitCode: 125, stderr: 'docker: Error response from daemon: boom\n' }]);
+    assert.equal(failure(await createDockerRunner({ image: IMAGE, local: notStarted }).run('x', [], { cwd, collect })).code, 'UPSTREAM');
+    const notKilled = new FakeRunner([{ timedOut: true, exitCode: null }, { exitCode: 1, stderr: 'permission denied' }]);
+    assert.equal(failure(await createDockerRunner({ image: IMAGE, local: notKilled }).run('x', [], { cwd, collect })).code, 'UPSTREAM');
+  });
+
+  it('throws for bad collect options before starting docker', async () => {
+    const fake = new FakeRunner();
+    const run = createDockerRunner({ image: IMAGE, local: fake }).run('x', [], { cwd: CWD, collect: { dir: '/etc', maxFiles: 1, maxBytes: 1 } });
+    await assert.rejects(run, TypeError);
+    assert.equal(fake.calls.length, 0);
+  });
+});

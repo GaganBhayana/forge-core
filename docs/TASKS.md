@@ -236,17 +236,24 @@ Untrusted code (PR heads, repro commands, upgrade fixes) runs here. Every runner
 - Goal: `src/sandbox/zip.ts`: `readZip(bytes, { maxEntries, maxEntryBytes, maxTotalBytes })` lists and extracts entries from a zip held in memory using the central directory and `node:zlib` `inflateRawSync` with `maxOutputLength`. Supports stored and deflate; rejects encrypted entries, ZIP64 past the limits, entries whose names are absolute, contain `..`, backslashes or NUL, duplicate names, symlinks (from the Unix mode bits), a local header that disagrees with the central directory, and a CRC mismatch. Never writes to disk.
 - Acceptance: table-driven tests with small zips built in the test for each accepted and rejected case, a zip bomb (high ratio) stopped by `maxTotalBytes`, and a truncated archive.
 
-### FC-033 Run artifacts
-- Status: todo
+### FC-033 Run artifacts from the local and Docker runners
+- Status: done (PR #39)
 - Size: M
 - Depends on: FC-028, FC-031, FC-032
-- Goal: runners can return files a command wrote. `RunOptions` gains `collect?: { dir, maxFiles, maxBytes }` (a directory under `cwd`); the local and Docker runners read regular files from it after the run, skipping symlinks and anything resolving outside it, and return them as `artifacts: { path, bytes }[]`. The Actions runner gains `listRunArtifacts` and `downloadArtifact` on the REST client (the download is a redirect to a signed URL on another origin, fetched without the GitHub token) and reads the zip with FC-032.
-- Acceptance: tests for collected files, caps, a symlink and a `../` escape skipped, an empty directory, and an Actions artifact downloaded through the fake HTTP client without the `authorization` header on the redirect.
+- Goal: runners can return files a command wrote. `RunOptions` gains `collect?: { dir, maxFiles, maxBytes }` (a directory under `cwd`); the local and Docker runners read regular files from it after the run, skipping symlinks and anything resolving outside it, and return them as `artifacts: { path, bytes }[]`. Split on 2026-12-25: the Actions part is FC-033b.
+- Acceptance: tests for collected files, caps, a symlink and a `../` escape skipped, and an empty directory.
+
+### FC-033b Actions run artifacts
+- Status: todo
+- Size: M
+- Depends on: FC-031, FC-032, FC-033
+- Goal: the Actions runner can return the artifacts its workflow uploaded. The REST client gains `listRunArtifacts(ref, runId)` and `downloadArtifact(ref, artifactId)`: the download answers 302 with a signed URL on another origin, which is fetched without the GitHub token (and without following further redirects), with a byte cap; the HTTP client needs a way to return a body as bytes. The runner reads each zip with `readZip` (FC-032) and returns files as `{ artifact, path, bytes }`, under the same `maxFiles`/`maxBytes` caps as `collect`.
+- Acceptance: an Actions artifact downloaded through the fake HTTP client without the `authorization` header on the redirect, a redirect to a non-https URL refused, an expired artifact, caps, and a zip that `readZip` refuses.
 
 ### FC-034 Sandbox docs and v0.4.0 notes
 - Status: todo
 - Size: S
-- Depends on: FC-028, FC-029, FC-031, FC-033
+- Depends on: FC-028, FC-029, FC-031, FC-033, FC-033b
 - Goal: README section on choosing a runner (local for trusted tooling, Docker for untrusted code on a self-hosted service, Actions dispatch when the repository's own CI should run it), what each one isolates and what it does not, and an example that composes `withRunLimits` with the Docker runner; CHANGELOG entries for M4 and the version bump for v0.4.0.
 - Acceptance: the README example is run by the examples test (with a fake runner in place of Docker); CHANGELOG has a dated `[0.4.0]` section.
 
