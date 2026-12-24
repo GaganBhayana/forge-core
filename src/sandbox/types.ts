@@ -1,5 +1,6 @@
 import type { ForgeError } from '../util/errors.ts';
 import type { Result } from '../util/result.ts';
+import type { ArtifactReport, CollectOptions, RunArtifact } from './collect.ts';
 
 /** Options for one {@link Runner.run} call. */
 export interface RunOptions {
@@ -23,6 +24,13 @@ export interface RunOptions {
    * the command with network access.
    */
   readonly network?: RunNetwork;
+  /**
+   * Files to bring back: after the command ends (also after a timeout), the runner reads
+   * the regular files under `cwd/<dir>` into {@link RunOutput.artifacts}, up to `maxFiles`
+   * files and `maxBytes` bytes. Symlinks, special files and a directory that resolves
+   * anywhere else are skipped and listed in {@link RunOutput.artifactReport}. Bad options throw.
+   */
+  readonly collect?: CollectOptions;
 }
 
 /** Network access a run asks for; see {@link RunOptions.network}. */
@@ -51,6 +59,10 @@ export interface RunOutput {
   readonly timedOut: boolean;
   /** Wall time from start to the end of output, in milliseconds. */
   readonly durationMs: number;
+  /** Files read from the collect directory, in walk order; only when the run set `collect`. */
+  readonly artifacts?: readonly RunArtifact[];
+  /** What collection found and skipped; only when the run set `collect`. */
+  readonly artifactReport?: ArtifactReport;
 }
 
 /**
