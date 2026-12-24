@@ -223,7 +223,7 @@ Untrusted code (PR heads, repro commands, upgrade fixes) runs here. Every runner
 - Acceptance: tests against the fake HTTP client for each call, pagination of runs, the input limits, and a 5xx on dispatch that is not retried.
 
 ### FC-031 Actions dispatch runner
-- Status: review
+- Status: review (PR #37)
 - Size: M
 - Depends on: FC-029, FC-030
 - Goal: `src/sandbox/actions.ts`: `createActionsDispatchRunner({ github, repo, workflowFile, ref, clock, pollMs })` runs a job in the repository's own Actions workflow. It dispatches with a fresh correlation id input, finds the run whose `display_title` carries that id (the workflow sets `run-name: sandbox ${{ inputs.correlation_id }}`), polls until it completes or `timeoutMs` passes, and returns the conclusion, per-job and per-step outcomes and the run URL. Inputs are passed as data for the workflow to read from `inputs`, never interpolated into a `run:` line. `docs/actions-runner.md` gives the reusable workflow (no secrets, `permissions: contents: read`, `persist-credentials: false` on checkout) and explains the trust model.
