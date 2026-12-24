@@ -249,3 +249,63 @@ Untrusted code (PR heads, repro commands, upgrade fixes) runs here. Every runner
 - Depends on: FC-028, FC-029, FC-031, FC-033
 - Goal: README section on choosing a runner (local for trusted tooling, Docker for untrusted code on a self-hosted service, Actions dispatch when the repository's own CI should run it), what each one isolates and what it does not, and an example that composes `withRunLimits` with the Docker runner; CHANGELOG entries for M4 and the version bump for v0.4.0.
 - Acceptance: the README example is run by the examples test (with a fake runner in place of Docker); CHANGELOG has a dated `[0.4.0]` section.
+
+## M5 Hardening (Mar 2027 onward)
+
+First the GitHub calls the products are waiting for (PLAN, Modules), then PLAN's M5 list: fuzz tests for parsers, docs, examples, npm publish and v1.0.
+
+### FC-035 List pull requests, read an issue and read file contents
+- Status: todo
+- Size: M
+- Depends on: FC-009
+- Goal: `listPullRequests(ref, { state, base?, sort?, direction?, limit })`, `getIssue(ref, number)` and `getContent(ref, path, { gitRef })` on `GitHubRest`, keeping the fields products read (`merged_at`, `author_association`, `labels` and `base` repo on pull requests; title, body, state and whether it is a pull request on issues; size, encoding and content on files). Paths and refs are untrusted: a `..` segment or a leading `/` is `INVALID_INPUT`, and content over a size cap is refused. This is the release HarnessCI's HC-013b waits for.
+- Acceptance: tests against the fake HTTP client for each call, pagination stopped at the limit, a missing issue or file (`NOT_FOUND`), a directory where a file was expected, base64 decoding, the size cap and rejected paths.
+
+### FC-036 Remove labels and create issues
+- Status: todo
+- Size: S
+- Depends on: FC-009
+- Goal: `removeLabel(ref, number, name)` (a label that is already gone is a success) and `createIssue(ref, { title, body, labels? })` on `GitHubRest`. The label name is percent-encoded as one path segment, and `.`, `..` and empty names are `INVALID_INPUT`, so a name can never turn the call into remove-all-labels. Creating an issue is retried only after a rate limit, so it is never created twice.
+- Acceptance: tests for each call, names with `/`, `?` and `#`, the `.` and `..` names, a label that is not on the issue, and a 5xx on create that is not retried.
+
+### FC-037 Branches, commits and pull requests
+- Status: todo
+- Size: M
+- Depends on: FC-035
+- Goal: `getRef`, `createRef`, `createCommit(ref, { branch, message, expectedHeadSha, files })` through the Git data API (blob, tree, commit, then a non-forced ref update) and `createPullRequest(ref, { head, base, title, body })`, for BumpFix BF-017 and FlakeHound FH-016. It never force-updates a ref, refuses to write the repository's default branch unless `allowDefaultBranch` is set, and a head that moved is a conflict result.
+- Acceptance: tests with the fake HTTP client for a commit of changed and deleted files, a moved head, the default-branch refusal, rejected file paths and no retry of writes after a 5xx.
+
+### FC-038 Fuzz harness and YAML parser fuzz tests
+- Status: todo
+- Size: M
+- Depends on: FC-019
+- Goal: `test/helpers/fuzz.ts`: a seeded mutation fuzzer with no dependencies that runs a target over mutated seeds and prints the seed and input of a failure so it can be replayed. Use it on `parseYaml` and `loadConfig`: they never throw, return within a time limit and never put input text in an error message.
+- Acceptance: a fixed number of iterations runs inside `npm run check` in under 10 s; a test shows a planted throwing target is reported with a replayable seed; any bug found is fixed with its input as a table case.
+
+### FC-039 Fuzz the zip reader, webhook parsing and schema
+- Status: todo
+- Size: M
+- Depends on: FC-038, FC-032
+- Goal: run the FC-038 harness on `readZip`, webhook signature verification and event parsing, `extractJson` and the schema validator: expected failures are results, caps hold, and `__proto__` and deeply nested input are harmless.
+- Acceptance: one fuzz test per target inside `npm run check`, and a table case for every bug found.
+
+### FC-040 Public API review and surface snapshot
+- Status: todo
+- Size: S
+- Depends on: FC-037
+- Goal: before v1.0, review every export for names, consistency (result types, option names) and TSDoc, and add a test that lists each entry point's exported names against a committed snapshot so later changes are deliberate. Record breaking changes made in the CHANGELOG.
+- Acceptance: the snapshot test fails on an added or removed export; a test fails on an exported function without a TSDoc comment.
+
+### FC-041 Documentation pages and examples for every module
+- Status: todo
+- Size: M
+- Depends on: FC-040
+- Goal: `docs/` gets one page per entry point (what it does, the main calls, errors, security notes) linked from the README, with a runnable example for each module that has none.
+- Acceptance: examples run by the examples test; a test checks every relative link and anchor in `README.md` and `docs/`.
+
+### FC-042 npm publish readiness
+- Status: todo
+- Size: S
+- Depends on: FC-041
+- Goal: make the package ready to publish to npm without publishing it: check the `files` list and `exports` against `npm pack --dry-run`, and add a release workflow that runs only on a published GitHub release with provenance and trusted publishing. Publishing and the npm account setup stay with the owner; document those steps in `docs/releasing.md`.
+- Acceptance: a test checks that every `exports` target is covered by `files`; the workflow has no stored token and minimal permissions.
