@@ -32,7 +32,7 @@ export interface RunArtifact {
 export type ArtifactSkipReason =
   /** A symbolic link, never followed, or a collect directory reached through one. */
   | 'symlink'
-  /** Not a regular file or directory: a FIFO, socket or device. */
+  /** Not a regular file or directory (a FIFO, socket or device), or a collect path that is not a directory. */
   | 'special'
   /** The collect directory, or a directory in it, resolves outside `cwd`. */
   | 'outside'
@@ -57,7 +57,10 @@ export type ArtifactLimit = 'maxFiles' | 'maxBytes' | 'maxEntries';
 
 /** How collection went, next to {@link RunOutput.artifacts}. */
 export interface ArtifactReport {
-  /** False when the collect directory did not exist after the run; `artifacts` is then empty. */
+  /**
+   * False when the collect directory did not exist after the run, also when the run removed
+   * `cwd` itself; `artifacts` is then empty.
+   */
   readonly dirFound: boolean;
   /** Bytes returned, summed over `artifacts`. */
   readonly totalBytes: number;
@@ -71,7 +74,11 @@ export interface ArtifactReport {
 
 /** Most directory levels below the collect directory that are read. */
 export const MAX_COLLECT_DEPTH = 32;
-/** Most directory entries looked at in one collection, so a huge tree cannot stall the run. */
+/**
+ * Most directory entries looked at in one collection, which bounds the files opened and the
+ * `lstat` calls. Each directory is still listed whole and sorted before its entries are
+ * counted, so the order is the same on every host.
+ */
 export const MAX_COLLECT_ENTRIES = 10_000;
 /** Most skipped entries listed in {@link ArtifactReport.skipped}; the rest are only counted. */
 export const MAX_SKIPPED_LISTED = 100;
@@ -135,12 +142,12 @@ export async function collectArtifacts(
   const walk: Walk = { root: '', options: collect, files: [], skipped: [], skippedCount: 0, totalBytes: 0, entries: 0, limit: null };
   let dirFound = true;
   try {
-    const realCwd = await realpath(cwd);
+    const realCwd = await realpath(cwd).catch(missingAsUndefined);
+    if (realCwd === undefined) {
+      return { artifacts: [], report: { dirFound: false, totalBytes: 0, skipped: [], skippedCount: 0, limit: null } };
+    }
     const expected = collect.dir === '.' ? realCwd : join(realCwd, ...collect.dir.split('/'));
-    const resolved = await realpath(expected).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return undefined;
-      throw error;
-    });
+    const resolved = await realpath(expected).catch(missingAsUndefined);
     if (resolved === undefined) {
       dirFound = false;
     } else if (resolved !== expected) {
@@ -264,6 +271,12 @@ async function readAtMost(handle: FileHandle, limit: number): Promise<Uint8Array
     offset += chunk.length;
   }
   return bytes;
+}
+
+/** `undefined` for a path that does not exist (or runs through a file); other errors are rethrown. */
+function missingAsUndefined(error: NodeJS.ErrnoException): undefined {
+  if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return undefined;
+  throw error;
 }
 
 function skip(walk: Walk, path: string, reason: ArtifactSkipReason): void {

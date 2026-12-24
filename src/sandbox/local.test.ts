@@ -355,6 +355,15 @@ describe('createLocalRunner collect', () => {
     assert.equal(out.artifactReport?.dirFound, false);
   });
 
+  it('reports dirFound: false when the command removed its own cwd', async () => {
+    const cwd = await mkdtemp(join(dir, 'collect-'));
+    const removeCwd = `${writeOut} fs.rmSync(process.cwd(), { recursive: true });`;
+    const out = value(await createLocalRunner().run(...node(removeCwd), { cwd, collect: { dir: 'out', maxFiles: 10, maxBytes: 100 } }));
+    assert.equal(out.exitCode, 0);
+    assert.deepEqual(out.artifacts, []);
+    assert.deepEqual(out.artifactReport, { dirFound: false, totalBytes: 0, skipped: [], skippedCount: 0, limit: null });
+  });
+
   it('does not collect when the command cannot start', async () => {
     const cwd = await mkdtemp(join(dir, 'collect-'));
     const result = await createLocalRunner().run(join(cwd, 'missing'), [], { cwd, collect: { dir: '.', maxFiles: 1, maxBytes: 1 } });

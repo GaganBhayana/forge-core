@@ -87,6 +87,17 @@ describe('collectArtifacts', () => {
     assert.equal((await collectArtifacts(cwd, opts('out.txt/x'))).report.dirFound, false);
   });
 
+  it('reports a cwd that no longer exists as dirFound: false, with nothing skipped', async () => {
+    const cwd = await workdir({ 'out/a.txt': 'a' });
+    await rm(cwd, { recursive: true });
+    for (const dir of ['out', '.']) {
+      assert.deepEqual(await collectArtifacts(cwd, opts(dir)), {
+        artifacts: [],
+        report: { dirFound: false, totalBytes: 0, skipped: [], skippedCount: 0, limit: null },
+      });
+    }
+  });
+
   it('skips a collect path that is a file', async () => {
     const cwd = await workdir({ 'out.txt': 'x' });
     const { artifacts, report } = await collectArtifacts(cwd, opts('out.txt'));
