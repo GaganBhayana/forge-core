@@ -312,3 +312,63 @@ describe('createLocalRunner invalid options', () => {
     assert.throws(() => createLocalRunner({ inheritEnv: ['A=B'] }), TypeError);
   });
 });
+
+describe('createLocalRunner collect', () => {
+  const writeOut = 'const fs = require("fs"); fs.mkdirSync("out/sub", { recursive: true }); fs.writeFileSync("out/a.txt", "alpha"); fs.writeFileSync("out/sub/b.bin", Buffer.from([0, 255]));';
+
+  it('returns the files the command wrote in the collect directory', async () => {
+    const cwd = await mkdtemp(join(dir, 'collect-'));
+    const out = value(await createLocalRunner().run(...node(writeOut), { cwd, collect: { dir: 'out', maxFiles: 10, maxBytes: 100 } }));
+    assert.equal(out.exitCode, 0);
+    assert.deepEqual(
+      out.artifacts?.map((a) => [a.path, [...a.bytes]]),
+      [
+        ['a.txt', [...Buffer.from('alpha')]],
+        ['sub/b.bin', [0, 255]],
+      ],
+    );
+    assert.deepEqual(out.artifactReport, { dirFound: true, totalBytes: 7, skipped: [], skippedCount: 0, limit: null });
+  });
+
+  it('leaves artifacts out when the run does not ask for them', async () => {
+    const cwd = await mkdtemp(join(dir, 'collect-'));
+    const out = value(await createLocalRunner().run(...node(writeOut), { cwd }));
+    assert.equal('artifacts' in out, false);
+    assert.equal('artifactReport' in out, false);
+  });
+
+  it('collects after a timeout and after a failing exit', async () => {
+    const cwd = await mkdtemp(join(dir, 'collect-'));
+    const collect = { dir: 'out', maxFiles: 10, maxBytes: 100 };
+    const hung = value(await createLocalRunner().run(...node(`${writeOut} setInterval(() => {}, 1000);`), { cwd, timeoutMs: 1_000, collect }));
+    assert.equal(hung.timedOut, true);
+    assert.equal(hung.artifacts?.length, 2);
+    const failed = value(await createLocalRunner().run(...node(`${writeOut} process.exit(3);`), { cwd, collect }));
+    assert.equal(failed.exitCode, 3);
+    assert.equal(failed.artifacts?.length, 2);
+  });
+
+  it('reports a collect directory the command never made', async () => {
+    const cwd = await mkdtemp(join(dir, 'collect-'));
+    const out = value(await createLocalRunner().run(...node(''), { cwd, collect: { dir: 'out', maxFiles: 1, maxBytes: 1 } }));
+    assert.deepEqual(out.artifacts, []);
+    assert.equal(out.artifactReport?.dirFound, false);
+  });
+
+  it('does not collect when the command cannot start', async () => {
+    const cwd = await mkdtemp(join(dir, 'collect-'));
+    const result = await createLocalRunner().run(join(cwd, 'missing'), [], { cwd, collect: { dir: '.', maxFiles: 1, maxBytes: 1 } });
+    assert.equal(result.ok, false);
+  });
+
+  it('throws for bad collect options before starting the command', async () => {
+    const cwd = await mkdtemp(join(dir, 'collect-'));
+    const marker = join(cwd, 'started');
+    const run = createLocalRunner().run(...node(`require("fs").writeFileSync(${JSON.stringify(marker)}, "")`), {
+      cwd,
+      collect: { dir: '../elsewhere', maxFiles: 1, maxBytes: 1 },
+    });
+    await assert.rejects(run, TypeError);
+    assert.equal(await exists(marker), false);
+  });
+});
