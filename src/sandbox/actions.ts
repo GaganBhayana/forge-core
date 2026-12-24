@@ -126,7 +126,11 @@ export interface ActionsDispatchRunner {
  * workflow its own `timeout-minutes`. A poll that is `RATE_LIMITED` does not end the run:
  * the next wait doubles, up to `maxPollMs`, and is at least the error's `retryAfterMs`; a
  * successful poll goes back to `pollMs`. Every wait is cut to the time left, and the run is
- * checked once more at the deadline. Other errors end the call; their `details` gain the
+ * checked once more at the deadline; a timeout after a rate-limited last poll says so in
+ * its message and in `details.lastError`. The jobs of a completed run are read the same
+ * way, with at least `maxPollMs` allowed past the deadline; if that read is still
+ * `RATE_LIMITED`, that is the error, with the run's `conclusion` in `details`. Other errors
+ * end the call; their `details` gain the
  * `correlationId` (and `runId` and `url` once known), since after a failed dispatch
  * (`UPSTREAM`, `TIMEOUT`) the run may still have started.
  *
@@ -181,11 +185,13 @@ export function createActionsDispatchRunner(options: ActionsDispatchRunnerOption
         const runs = await github.listWorkflowRuns(repo, workflowFile, { event: 'workflow_dispatch', createdAfter });
         return runs.ok ? ok(runs.value.find((run) => run.display_title === title && run.event === 'workflow_dispatch')) : runs;
       });
-      if (found === TIMED_OUT) {
+      if (isTimedOut(found)) {
         return err(
-          new ForgeError('TIMEOUT', `no workflow run titled "${title}" appeared within ${timeoutMs} ms (correlation id ${correlationId})`, {
-            details: { ...context, stage: 'find', timeoutMs },
-          }),
+          new ForgeError(
+            'TIMEOUT',
+            `no workflow run titled "${title}" appeared within ${timeoutMs} ms (correlation id ${correlationId})${lastPollNote(found)}`,
+            { details: { ...context, stage: 'find', timeoutMs, ...lastErrorDetails(found) } },
+          ),
         );
       }
       if (!found.ok) return err(withContext(found.error, 'find', context));
@@ -200,25 +206,57 @@ export function createActionsDispatchRunner(options: ActionsDispatchRunnerOption
           run = latest.value;
           return ok(run.status === 'completed' ? run : undefined);
         });
-        if (done === TIMED_OUT) {
+        if (isTimedOut(done)) {
           return err(
-            new ForgeError('TIMEOUT', `workflow run ${run.id} (correlation id ${correlationId}) did not complete within ${timeoutMs} ms`, {
-              details: { ...context, stage: 'wait', status: run.status, timeoutMs },
-            }),
+            new ForgeError(
+              'TIMEOUT',
+              `workflow run ${run.id} (correlation id ${correlationId}) did not complete within ${timeoutMs} ms${lastPollNote(done)}`,
+              { details: { ...context, stage: 'wait', status: run.status, timeoutMs, ...lastErrorDetails(done) } },
+            ),
           );
         }
         if (!done.ok) return err(withContext(done.error, 'wait', context));
         run = done.value;
       }
 
-      const jobs = await github.listRunJobs(repo, run.id);
-      if (!jobs.ok) return err(withContext(jobs.error, 'jobs', context));
-      return ok(output(correlationId, run, jobs.value, clock.now() - startedAt));
+      // The run has finished, so a rate limit here gets at least one backed-off retry even
+      // when the deadline is close, rather than losing the outcome.
+      const completed = run;
+      const jobsPoll = { ...poll, deadline: Math.max(poll.deadline, clock.now() + maxPollMs) };
+      const jobs = await pollUntil(jobsPoll, async () => {
+        const listed = await github.listRunJobs(repo, completed.id);
+        return listed.ok ? ok(listed.value) : listed;
+      });
+      const jobsContext = { ...context, conclusion: completed.conclusion };
+      if (isTimedOut(jobs)) {
+        // Only RATE_LIMITED keeps pollUntil going, so the last error is always set here.
+        const last = jobs.lastError ?? new ForgeError('TIMEOUT', `jobs of workflow run ${completed.id} could not be read in time`);
+        return err(withContext(last, 'jobs', jobsContext));
+      }
+      if (!jobs.ok) return err(withContext(jobs.error, 'jobs', jobsContext));
+      return ok(output(correlationId, completed, jobs.value, clock.now() - startedAt));
     },
   };
 }
 
-const TIMED_OUT = Symbol('timed out');
+/** What {@link pollUntil} gives when the deadline passes: the last attempt's error, if it failed. */
+interface TimedOut {
+  readonly timedOut: true;
+  readonly lastError: ForgeError | undefined;
+}
+
+function isTimedOut(value: unknown): value is TimedOut {
+  return typeof value === 'object' && value !== null && (value as Partial<TimedOut>).timedOut === true;
+}
+
+/** `lastError` for a timeout's `details` when the last poll failed (always `RATE_LIMITED`). */
+function lastErrorDetails(timedOut: TimedOut): Record<string, unknown> {
+  return timedOut.lastError === undefined ? {} : { lastError: timedOut.lastError.code };
+}
+
+function lastPollNote(timedOut: TimedOut): string {
+  return timedOut.lastError === undefined ? '' : `; the last poll was ${timedOut.lastError.code}`;
+}
 
 interface PollSettings {
   readonly clock: Clock;
@@ -231,25 +269,28 @@ interface PollSettings {
  * Calls `attempt` until it gives a value, fails with an error other than `RATE_LIMITED`,
  * or the deadline passes. `RATE_LIMITED` doubles the wait (up to `maxPollMs`, and at least
  * the error's `retryAfterMs`); a successful attempt resets it. Waits are cut to the time left.
+ * At the deadline the result says whether the last attempt was rate limited.
  */
 async function pollUntil<T>(
   settings: PollSettings,
   attempt: () => Promise<Result<T | undefined, ForgeError>>,
-): Promise<Result<T, ForgeError> | typeof TIMED_OUT> {
+): Promise<Result<T, ForgeError> | TimedOut> {
   const { clock, deadline, pollMs, maxPollMs } = settings;
   let wait = pollMs;
   for (;;) {
     const result = await attempt();
+    let lastError: ForgeError | undefined;
     if (result.ok) {
       if (result.value !== undefined) return ok(result.value);
       wait = pollMs;
     } else if (result.error.code === 'RATE_LIMITED') {
+      lastError = result.error;
       wait = Math.max(Math.min(wait * 2, maxPollMs), result.error.retryAfterMs ?? 0);
     } else {
       return result;
     }
     const left = deadline - clock.now();
-    if (!(left > 0)) return TIMED_OUT;
+    if (!(left > 0)) return { timedOut: true, lastError };
     await clock.sleep(Math.min(wait, left));
   }
 }

@@ -61,7 +61,8 @@ interface Script {
   /** Replies to the run listing; a function gets the correlation id that was dispatched. */
   readonly list: readonly ((id: string) => FakeReply)[];
   readonly get?: readonly FakeReply[];
-  readonly jobs?: FakeReply;
+  /** One reply for every jobs read, or a list used in order like the others. */
+  readonly jobs?: FakeReply | readonly FakeReply[];
 }
 
 function fakeGitHub(script: Script, options: Partial<ActionsDispatchRunnerOptions> = {}) {
@@ -69,6 +70,7 @@ function fakeGitHub(script: Script, options: Partial<ActionsDispatchRunnerOption
   let dispatched = '';
   let lists = 0;
   let gets = 0;
+  let jobReads = 0;
   const pick = <T>(replies: readonly T[], index: number): T => replies[Math.min(index, replies.length - 1)] as T;
   const http = new FakeHttpClient((request: HttpRequest) => {
     const url = new URL(request.url);
@@ -81,7 +83,8 @@ function fakeGitHub(script: Script, options: Partial<ActionsDispatchRunnerOption
       return pick(script.list, lists++)(dispatched);
     }
     if (request.method === 'GET' && /\/actions\/runs\/\d+\/jobs$/.test(url.pathname)) {
-      return script.jobs ?? jsonResponse(200, jobsJson('success'));
+      const jobs = script.jobs ?? jsonResponse(200, jobsJson('success'));
+      return Array.isArray(jobs) ? pick(jobs as readonly FakeReply[], jobReads++) : (jobReads++, jobs as FakeReply);
     }
     if (request.method === 'GET' && /\/actions\/runs\/\d+$/.test(url.pathname)) {
       return pick(script.get ?? [], gets++);
@@ -102,7 +105,7 @@ function fakeGitHub(script: Script, options: Partial<ActionsDispatchRunnerOption
     correlationId: () => (next++ === 0 ? ID : `corr-${String(next).padStart(4, '0')}`),
     ...options,
   });
-  return { http, clock, runner, calls: () => ({ lists, gets }) };
+  return { http, clock, runner, calls: () => ({ lists, gets }), jobReads: () => jobReads };
 }
 
 const runs = (...items: unknown[]) => jsonResponse(200, { total_count: items.length, workflow_runs: items });
@@ -241,6 +244,56 @@ describe('createActionsDispatchRunner', () => {
     });
   });
 
+  it('says so when a find timeout followed rate-limited polls', async () => {
+    const { runner } = fakeGitHub({ list: [() => rateLimited(1)] });
+    const result = await runner.run({ timeoutMs: 10_000 });
+    assert.equal(result.ok, false);
+    assert.equal(result.error.code, 'TIMEOUT');
+    assert.match(result.error.message, /appeared within 10000 ms .*; the last poll was RATE_LIMITED$/);
+    assert.deepEqual(result.error.details, { correlationId: ID, stage: 'find', timeoutMs: 10_000, lastError: 'RATE_LIMITED' });
+  });
+
+  it('says so when a wait timeout followed a rate-limited poll, but not after a good one', async () => {
+    const limited = fakeGitHub({ list: [mine('queued')], get: [rateLimited(1)] });
+    const result = await limited.runner.run({ timeoutMs: 5_000 });
+    assert.equal(result.ok, false);
+    assert.equal(result.error.details['stage'], 'wait');
+    assert.equal(result.error.details['lastError'], 'RATE_LIMITED');
+    const recovered = fakeGitHub({ list: [() => rateLimited(1), none] });
+    const after = await recovered.runner.run({ timeoutMs: 5_000 });
+    assert.equal(after.ok, false);
+    assert.equal(after.error.details['lastError'], undefined);
+    assert.doesNotMatch(after.error.message, /last poll/);
+  });
+
+  it('retries a rate-limited jobs read of a completed run instead of losing its outcome', async () => {
+    const { clock, runner, jobReads } = fakeGitHub({
+      list: [mine('completed', 'failure')],
+      jobs: [rateLimited(3), jsonResponse(200, jobsJson('failure', 3))],
+    });
+    // The run was found at the deadline: the jobs read still gets a backed-off retry.
+    const result = await runner.run({ timeoutMs: 1 });
+    assert.ok(result.ok, result.ok ? '' : result.error.message);
+    assert.equal(result.value.conclusion, 'failure');
+    assert.equal(result.value.jobs[0]?.steps[2]?.conclusion, 'failure');
+    assert.equal(jobReads(), 2);
+    assert.deepEqual(clock.sleeps, [3_000]);
+  });
+
+  it('returns RATE_LIMITED with the conclusion when the jobs read stays rate limited', async () => {
+    const { clock, runner, jobReads } = fakeGitHub({ list: [mine('completed', 'success')], jobs: rateLimited(1) });
+    const result = await runner.run({ timeoutMs: 1 });
+    assert.equal(result.ok, false);
+    assert.equal(result.error.code, 'RATE_LIMITED');
+    assert.match(result.error.message, /^actions run jobs failed: /);
+    assert.equal(result.error.details['stage'], 'jobs');
+    assert.equal(result.error.details['runId'], 77);
+    assert.equal(result.error.details['conclusion'], 'success');
+    // At most maxPollMs (8 s) past the deadline: waits of 2, 4 and then the 2 s left.
+    assert.deepEqual(clock.sleeps, [2_000, 4_000, 2_000]);
+    assert.equal(jobReads(), 4);
+  });
+
   it('refuses a correlation_id input before sending anything', async () => {
     const { http, runner } = fakeGitHub({ list: [none] });
     const result = await runner.run({ inputs: { correlation_id: 'mine' } });
@@ -290,6 +343,7 @@ describe('createActionsDispatchRunner', () => {
     assert.equal(result.error.code, 'UPSTREAM');
     assert.equal(result.error.details['stage'], 'jobs');
     assert.equal(result.error.details['runId'], 77);
+    assert.equal(result.error.details['conclusion'], 'success');
   });
 
   it('makes a fresh UUID correlation id for every run by default', async () => {
