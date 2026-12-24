@@ -36,7 +36,7 @@ export interface ZipEntry {
   readonly compressedSize: number;
   /** The CRC-32 of the extracted bytes, checked against the archive. */
   readonly crc32: number;
-  /** The extracted bytes, a copy that does not share memory with the input. */
+  /** The extracted bytes, in an `ArrayBuffer` of exactly their length that nothing else shares. */
   readonly bytes: Uint8Array;
 }
 
@@ -146,7 +146,11 @@ interface LocalSpan {
  * UTF-8 are refused) and must be safe relative paths: not empty or absolute, no drive
  * letter, backslash, NUL or other control character, no `..`, `.` or empty segment.
  * Two names that are equal after Unicode NFC and lower-casing are duplicates, and no
- * entry may lie under a file entry, so extracting to any file system cannot collide.
+ * entry may lie under a file entry, so names cannot collide on a case-insensitive or
+ * normalizing file system. Windows-only aliases are not refused: a segment ending in
+ * `.` or a space (`a.` is `a`), a `:` other than a leading drive letter (`x/a:b` is an
+ * NTFS stream of `x/a`) and device names such as `CON`; check names before writing them
+ * to a Windows file system.
  *
  * Refused with `INVALID_INPUT` and `details.reason` (a {@link ZipProblem}), plus
  * `details.entry` (the central directory index) and a clipped `details.name` when one
@@ -584,7 +588,9 @@ function extract(bytes: Uint8Array, entry: CentralEntry, dataStart: number): Res
   } else {
     try {
       const out = inflateRawSync(raw, { maxOutputLength: Math.max(1, entry.size) });
-      data = new Uint8Array(out.buffer, out.byteOffset, out.byteLength);
+      // Small output is a slice of zlib's 16 KiB `allocUnsafe` chunk: copy it, so an entry
+      // keeps only its own bytes alive and its `buffer` holds no stale memory.
+      data = out.byteLength === out.buffer.byteLength ? new Uint8Array(out.buffer) : new Uint8Array(out);
     } catch (error) {
       if ((error as { code?: unknown }).code === 'ERR_BUFFER_TOO_LARGE') {
         return invalid('size-mismatch', `zip entry ${entry.index} inflates to more than its declared size`, where(entry));
@@ -593,7 +599,8 @@ function extract(bytes: Uint8Array, entry: CentralEntry, dataStart: number): Res
     }
   }
   if (data.length !== entry.size) {
-    return invalid('size-mismatch', `zip entry ${entry.index} inflates to fewer bytes than its declared size`, where(entry));
+    const way = data.length < entry.size ? 'fewer' : 'more';
+    return invalid('size-mismatch', `zip entry ${entry.index} inflates to ${way} bytes than its declared size`, where(entry));
   }
   if (crc32(data) >>> 0 !== entry.crc) return invalid('crc-mismatch', `zip entry ${entry.index} fails its CRC-32 check`, where(entry));
   return ok(data);

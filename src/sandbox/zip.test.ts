@@ -93,6 +93,11 @@ describe('readZip accepts', () => {
       expect: [['a', '1']],
     },
     {
+      name: 'Windows-only aliases (documented as not refused)',
+      entries: [{ name: 'a', data: '1' }, { name: 'a.', data: '2' }, { name: 'b ', data: '3' }, { name: 'x/c:d', data: '4' }, { name: 'CON', data: '5' }],
+      expect: [['a', '1'], ['a.', '2'], ['b ', '3'], ['x/c:d', '4'], ['CON', '5']],
+    },
+    {
       name: 'names that differ in more than case',
       entries: [{ name: 'a/b' }, { name: 'a/c' }, { name: 'A/d' }],
       expect: [['a/b', ''], ['a/c', ''], ['A/d', '']],
@@ -124,6 +129,20 @@ describe('readZip accepts', () => {
     const archive = accepted(readZip(zip));
     zip.fill(0);
     assert.equal(text(archive.entries[0]!.bytes), 'abc');
+  });
+
+  it('gives each entry an ArrayBuffer of exactly its own bytes, deflated or stored', () => {
+    const archive = accepted(readZip(buildZip([{ name: 'a', data: 'hi', method: 8 }, { name: 'b', data: 'hi' }, { name: 'c', method: 8 }])));
+    for (const entry of archive.entries) {
+      assert.equal(entry.bytes.byteOffset, 0, entry.name);
+      assert.equal(entry.bytes.buffer.byteLength, entry.bytes.length, entry.name);
+    }
+  });
+
+  it('keeps memory to the extracted bytes for many small deflated entries', () => {
+    const zip = buildZip(Array.from({ length: 200 }, (_, i) => ({ name: `f${i}`, data: 'x', method: 8 })));
+    const archive = accepted(readZip(zip));
+    assert.equal(archive.entries.reduce((sum, entry) => sum + entry.bytes.buffer.byteLength, 0), archive.totalBytes);
   });
 
   it('reads an archive from a subarray of a larger buffer', () => {
@@ -311,6 +330,18 @@ describe('readZip limits', () => {
     const zip = buildZip([{ name: 'bomb', method: 8, data: Buffer.alloc(16 * 1024 * 1024), size: 100 }]);
     const error = refused(readZip(zip), 'INVALID_INPUT');
     assert.equal(error.details.reason, 'size-mismatch');
+  });
+
+  it('says "more" when an empty entry inflates to one byte', () => {
+    const zip = buildZip([{ name: 'a', method: 8, raw: deflateRawSync('x'), size: 0, crc: 0 }]);
+    const error = refused(readZip(zip), 'INVALID_INPUT');
+    assert.equal(error.details.reason, 'size-mismatch');
+    assert.match(error.message, /inflates to more bytes than its declared size/);
+  });
+
+  it('says "fewer" when deflate data stops short of its declared size', () => {
+    const error = refused(readZip(buildZip([{ name: 'a', data: 'abc', method: 8, size: 4 }])), 'INVALID_INPUT');
+    assert.match(error.message, /inflates to fewer bytes than its declared size/);
   });
 
   it('refuses more entries than maxEntries before reading any', () => {
