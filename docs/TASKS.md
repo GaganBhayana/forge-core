@@ -237,7 +237,7 @@ Untrusted code (PR heads, repro commands, upgrade fixes) runs here. Every runner
 - Acceptance: table-driven tests with small zips built in the test for each accepted and rejected case, a zip bomb (high ratio) stopped by `maxTotalBytes`, and a truncated archive.
 
 ### FC-033 Run artifacts from the local and Docker runners
-- Status: review (PR #39)
+- Status: done (PR #39)
 - Size: M
 - Depends on: FC-028, FC-031, FC-032
 - Goal: runners can return files a command wrote. `RunOptions` gains `collect?: { dir, maxFiles, maxBytes }` (a directory under `cwd`); the local and Docker runners read regular files from it after the run, skipping symlinks and anything resolving outside it, and return them as `artifacts: { path, bytes }[]`. Split on 2026-12-25: the Actions part is FC-033b.
