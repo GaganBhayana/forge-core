@@ -316,3 +316,29 @@ First the GitHub calls the products are waiting for (PLAN, Modules), then PLAN's
 - Depends on: FC-041
 - Goal: make the package ready to publish to npm without publishing it: check the `files` list and `exports` against `npm pack --dry-run`, and add a release workflow that runs only on a published GitHub release with provenance and trusted publishing. Publishing and the npm account setup stay with the owner; document those steps in `docs/releasing.md`.
 - Acceptance: a test checks that every `exports` target is covered by `files`; the workflow has no stored token and minimal permissions.
+
+## Documentation (owner request, 25 Dec 2026)
+
+These two tasks belong to no milestone and do not hold up a release. The docs describe the code on `main` when the PR opens. Anything that is not built yet is labelled **Planned** with its task id, and is never shown as working. Commands and code samples in the docs must run against today's code. A chart may only show numbers that a command in this repository printed, with that command, the commit and the date under the chart; with no measured data, there is no chart.
+
+### FC-D1 Onboarding docs
+- Status: todo
+- Size: M
+- Depends on: none
+- Goal: a README "Quick start" (install from a Git tag, then verify a webhook and render a report in a few lines). The README's install line names `#v0.3.0`, but only `v0.1.0` is tagged so far, so the quick start says which tag works today and that later tags wait on a release. New pages in `docs/`, linked from the README:
+  - `getting-started.md`: Node 22.18+, install from a tag, building `dist/`, the `forge-core-source` condition for working on the sources, and a first example.
+  - `configuration.md`: the `createProvider` keys, the `parseYaml`/`loadConfig` subset and limits, Docker sandbox policy fields, `withRunLimits` caps and `collect` options.
+  - `troubleshooting.md`: each `ForgeError` code, what usually causes it and what to do, plus install problems (no `dist/`, an old Node, a tag that does not exist).
+  - `architecture.md`: Mermaid diagrams of the entry points and how they depend on each other, and of the main flow: webhook delivery → `createApp` (verify, dedup) → queue → handler → REST client, check run and sticky comment.
+  This is not FC-041, which later adds one page per entry point.
+- Acceptance: a test checks every relative link and anchor in `README.md` and `docs/`. Each Mermaid block uses `flowchart`, `sequenceDiagram`, `classDiagram` or `stateDiagram-v2`, and the PR says it rendered with `mmdc`. Every code sample in the new pages is a file in `examples/` run by the examples test. The PR lists the install and check commands it ran and their results.
+
+### FC-D2 Use-case guide
+- Status: todo
+- Size: M
+- Depends on: none
+- Goal: `docs/use-cases.md`, linked from the README, on how people build on forge-core:
+  - **Individual developer:** a small GitHub App for their own repository, starting from `examples/hello-app`, run locally through a webhook proxy, with a model call under a hard budget.
+  - **Enterprise team:** several internal bots sharing one engine. It covers a pinned Git tag, a table of the GitHub App permissions each REST call needs (built from `src/github/`), a self-hosted or gateway model through `openai-compatible` with `pricing` and a budget, the Docker runner policy for untrusted code, and how secrets are handled (redaction, an empty environment, API keys only by variable name).
+  Each scenario has rollout steps and security notes. The npm package, FC-033b, FC-035 to FC-037 and v1.0 are labelled Planned. Charts follow the section rule above.
+- Acceptance: each scenario's example is a file in `examples/` that the examples test runs with fakes (`FakeHttpClient`, `FakeLlmProvider`, a fake runner). A test checks that each endpoint in the permissions table is one the REST client calls. Links are checked as in FC-D1.
