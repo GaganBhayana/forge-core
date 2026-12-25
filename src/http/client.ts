@@ -11,13 +11,22 @@ export interface HttpRequest {
   readonly url: string;
   readonly headers?: Readonly<Record<string, string>>;
   readonly body?: string;
+  /**
+   * `'bytes'` returns the body in {@link HttpResponse.bytes} (with `body` empty), for
+   * binary downloads such as zip archives. Defaults to `'text'`.
+   */
+  readonly responseType?: 'text' | 'bytes';
+  /** Cap for this response's body in bytes, in place of the client's `maxResponseBytes`. A positive integer. */
+  readonly maxResponseBytes?: number;
 }
 
-/** A response with its body read as text. Header names are lower case. */
+/** A response with its body read as text, or as bytes when the request asked for them. Header names are lower case. */
 export interface HttpResponse {
   readonly status: number;
   readonly headers: Readonly<Record<string, string>>;
   readonly body: string;
+  /** The raw body, only when the request set `responseType: 'bytes'`. */
+  readonly bytes?: Uint8Array;
 }
 
 /**
@@ -64,6 +73,10 @@ export function createFetchClient(options: FetchClientOptions = {}): HttpClient 
   return {
     async request(request) {
       const where = describeTarget(request);
+      const cap = request.maxResponseBytes ?? maxResponseBytes;
+      if (!Number.isSafeInteger(cap) || cap < 1) {
+        return err(new ForgeError('INVALID_INPUT', `${where}: maxResponseBytes must be a positive integer`));
+      }
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
       const signal = controller.signal;
@@ -75,11 +88,15 @@ export function createFetchClient(options: FetchClientOptions = {}): HttpClient 
           signal,
           ...(request.body === undefined ? {} : { body: request.body }),
         });
-        const body = await readCapped(response, maxResponseBytes);
+        const body = await readCapped(response, cap);
         if (body === undefined) {
-          return err(new ForgeError('UPSTREAM', `${where}: response body over ${maxResponseBytes} bytes`));
+          return err(new ForgeError('UPSTREAM', `${where}: response body over ${cap} bytes`, { details: { limit: 'maxResponseBytes' } }));
         }
-        return ok({ status: response.status, headers: Object.fromEntries(response.headers), body });
+        const headers = Object.fromEntries(response.headers);
+        if (request.responseType === 'bytes') {
+          return ok({ status: response.status, headers, body: '', bytes: new Uint8Array(body) });
+        }
+        return ok({ status: response.status, headers, body: body.toString('utf8') });
       } catch (error) {
         if (signal.aborted) {
           return err(new ForgeError('TIMEOUT', `${where}: no response within ${timeoutMs} ms`, { cause: error }));
@@ -102,13 +119,13 @@ export function describeTarget(request: Pick<HttpRequest, 'method' | 'url'>): st
   }
 }
 
-async function readCapped(response: Response, maxBytes: number): Promise<string | undefined> {
+async function readCapped(response: Response, maxBytes: number): Promise<Buffer | undefined> {
   const declared = Number(response.headers.get('content-length'));
   if (Number.isFinite(declared) && declared > maxBytes) {
     await response.body?.cancel();
     return undefined;
   }
-  if (response.body === null) return '';
+  if (response.body === null) return Buffer.alloc(0);
   const chunks: Uint8Array[] = [];
   let total = 0;
   for await (const chunk of response.body) {
@@ -117,5 +134,5 @@ async function readCapped(response: Response, maxBytes: number): Promise<string 
     if (total > maxBytes) return undefined;
     chunks.push(chunk);
   }
-  return Buffer.concat(chunks).toString('utf8');
+  return Buffer.concat(chunks);
 }
