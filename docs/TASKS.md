@@ -262,7 +262,7 @@ Untrusted code (PR heads, repro commands, upgrade fixes) runs here. Every runner
 First the GitHub calls the products are waiting for (PLAN, Modules), then PLAN's M5 list: fuzz tests for parsers, docs, examples, npm publish and v1.0.
 
 ### FC-035 List pull requests, read an issue and read file contents
-- Status: todo
+- Status: review
 - Size: M
 - Depends on: FC-009
 - Goal: `listPullRequests(ref, { state, base?, sort?, direction?, limit })`, `getIssue(ref, number)` and `getContent(ref, path, { gitRef })` on `GitHubRest`, keeping the fields products read (`merged_at`, `author_association`, `labels` and `base` repo on pull requests; title, body, state and whether it is a pull request on issues; size, encoding and content on files). Paths and refs are untrusted: a `..` segment or a leading `/` is `INVALID_INPUT`, and content over a size cap is refused. This is the release HarnessCI's HC-013b waits for.
