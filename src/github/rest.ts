@@ -159,7 +159,7 @@ export interface Issue {
 
 /** A file read by {@link GitHubRest.getContent}. */
 export interface FileContent {
-  /** The path GitHub reports, `/`-separated. */
+  /** The path GitHub reports, `/`-separated: a symlink's target when GitHub followed one. */
   readonly path: string;
   /** The blob SHA. */
   readonly sha: string;
@@ -284,8 +284,11 @@ export interface GitHubRest {
   /**
    * Reads one file. `path` is untrusted: it must be relative, `/`-separated, with no `..`,
    * `.` or empty segment, backslash or control character (`INVALID_INPUT`). A missing file
-   * is `NOT_FOUND`; a directory, symlink or submodule is `INVALID_INPUT` with `details.type`;
-   * a file over `maxBytes` (or one GitHub will not inline) is `BUDGET_EXCEEDED`.
+   * is `NOT_FOUND`; a directory, submodule or symlink GitHub answers as such is `INVALID_INPUT`
+   * with `details.type`; a file over `maxBytes` (or one GitHub will not inline) is
+   * `BUDGET_EXCEEDED`. GitHub resolves a symlink to a regular file in the same repository and
+   * returns that file, so the result's `path` can differ from `path`: compare them when a
+   * symlink must not be read.
    */
   getContent(ref: RepoRef, path: string, options?: GetContentOptions): Promise<Result<FileContent, ForgeError>>;
   /** All changed files, following `Link` pagination 100 files at a time. */

@@ -727,6 +727,14 @@ describe('createGitHubRest pull request lists, issues and file contents', () => 
     assert.equal(http.requests[0]?.url, `${API}/repos/octo/hello-world/contents/docs/a%20b.md?ref=feature%2Fx`);
   });
 
+  it('returns the path GitHub reports, which is the target when GitHub followed a symlink', async () => {
+    const { gh } = setup([jsonResponse(200, fileJson('real\n', { path: 'config/real.yml' }))]);
+    const result = await gh.getContent(REF, 'link.yml');
+    assert.ok(result.ok);
+    assert.equal(result.value.path, 'config/real.yml');
+    assert.equal(result.value.text, 'real\n');
+  });
+
   it('refuses a directory, symlink or submodule where a file was expected', async () => {
     const { gh } = setup([jsonResponse(200, [{ type: 'file', name: 'a' }]), jsonResponse(200, { ...fileJson(''), type: 'symlink' })]);
     const dir = await gh.getContent(REF, 'docs');
