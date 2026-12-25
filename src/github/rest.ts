@@ -186,6 +186,19 @@ export interface ListPullRequestsOptions {
 }
 
 /** Options for {@link GitHubRest.getContent}. */
+/** Input for {@link GitHubRest.createIssue}. Text is sent as given. */
+export interface CreateIssueInput {
+  readonly title: string;
+  readonly body: string;
+  /** Label names to set on the new issue. */
+  readonly labels?: readonly string[];
+}
+
+/** What {@link GitHubRest.removeLabel} did: `removed` is false when the label was not on the issue. */
+export interface RemoveLabelResult {
+  readonly removed: boolean;
+}
+
 export interface GetContentOptions {
   /** Branch, tag or commit SHA to read from. Defaults to the default branch. */
   readonly gitRef?: string;
@@ -302,6 +315,19 @@ export interface GitHubRest {
   createReview(ref: RepoRef, number: number, input: CreateReviewInput): Promise<Result<PullRequestReview, ForgeError>>;
   /** Adds labels to an issue or PR and returns every label it now has. */
   addLabels(ref: RepoRef, issueNumber: number, labels: readonly string[]): Promise<Result<string[], ForgeError>>;
+  /**
+   * Removes one label from an issue or PR. The name is percent-encoded as one path segment;
+   * an empty, blank, `.` or `..` name is `INVALID_INPUT`, so a name can never turn the call
+   * into a request on the labels collection. A label that is not on the issue is a success
+   * with `removed: false`; a missing issue is still `NOT_FOUND`.
+   */
+  removeLabel(ref: RepoRef, issueNumber: number, name: string): Promise<Result<RemoveLabelResult, ForgeError>>;
+  /**
+   * Creates an issue. Like other `POST`s it is retried only after `RATE_LIMITED`, never after
+   * a 5xx or timeout, since the issue may already exist. A blank title or a non-string body
+   * is `INVALID_INPUT`.
+   */
+  createIssue(ref: RepoRef, input: CreateIssueInput): Promise<Result<Issue, ForgeError>>;
   /**
    * Creates a check run. Annotations beyond the first 50 are added by follow-up
    * updates, 50 at a time. If one of those fails, the error's `details` hold
@@ -541,19 +567,7 @@ export function createGitHubRest(options: GitHubRestOptions): GitHubRest {
       const path = repoPath(ref, 'issues', number);
       if (!path.ok) return path;
       const issue = await call('GET', path.value, issueSchema);
-      if (!issue.ok) return issue;
-      const v = issue.value;
-      return ok({
-        number: v.number,
-        title: v.title,
-        body: v.body ?? null,
-        state: v.state,
-        url: v.html_url,
-        user: v.user,
-        authorAssociation: v.author_association ?? null,
-        labels: v.labels.map((label) => label.name),
-        isPullRequest: v.pull_request !== undefined,
-      });
+      return issue.ok ? ok(toIssue(issue.value)) : issue;
     },
     async getContent(ref, filePath, contentOptions = {}) {
       const base = repoBase(ref);
@@ -618,6 +632,37 @@ export function createGitHubRest(options: GitHubRestOptions): GitHubRest {
       }
       const added = await call('POST', `${path.value}/labels`, array(labelSchema), { labels });
       return added.ok ? ok(added.value.map((label) => label.name)) : added;
+    },
+    async removeLabel(ref, issueNumber, name) {
+      const path = repoPath(ref, 'issues', issueNumber);
+      if (!path.ok) return path;
+      if (typeof name !== 'string' || name.trim() === '' || name === '.' || name === '..') {
+        return invalid('name', 'label name must be a non-blank string other than "." and ".."');
+      }
+      const removed = await send('DELETE', `${root}${path.value}/labels/${encodeURIComponent(name)}`);
+      if (removed.ok) return ok({ removed: true });
+      // GitHub answers 404 "Label does not exist" when the label is not on the issue.
+      const githubMessage = removed.error.details['githubMessage'];
+      if (removed.error.code === 'NOT_FOUND' && typeof githubMessage === 'string' && /^label does not exist/i.test(githubMessage)) {
+        return ok({ removed: false });
+      }
+      return removed;
+    },
+    async createIssue(ref, input) {
+      const base = repoBase(ref);
+      if (!base.ok) return base;
+      if (typeof input.title !== 'string' || input.title.trim() === '') return invalid('title', 'title must be a non-blank string');
+      if (typeof input.body !== 'string') return invalid('body', 'body must be a string');
+      const labels = input.labels;
+      if (labels !== undefined && (!Array.isArray(labels) || labels.some((label) => typeof label !== 'string' || label.trim() === ''))) {
+        return invalid('labels', 'labels must be a list of non-blank names');
+      }
+      const created = await call('POST', `${base.value}/issues`, issueSchema, {
+        title: input.title,
+        body: input.body,
+        ...(labels === undefined ? {} : { labels: [...labels] }),
+      });
+      return created.ok ? ok(toIssue(created.value)) : created;
     },
     createCheckRun: (ref, input) => writeCheckRun(ref, undefined, input),
     updateCheckRun: (ref, checkRunId, input) => writeCheckRun(ref, checkRunId, input),
@@ -817,6 +862,20 @@ function runsQuery(options: ListWorkflowRunsOptions): Result<string, ForgeError>
 function annotationCount(body: Record<string, unknown>): number {
   const annotations = (body['output'] as { annotations?: unknown[] } | undefined)?.annotations;
   return annotations?.length ?? 0;
+}
+
+function toIssue(v: Infer<typeof issueSchema>): Issue {
+  return {
+    number: v.number,
+    title: v.title,
+    body: v.body ?? null,
+    state: v.state,
+    url: v.html_url,
+    user: v.user,
+    authorAssociation: v.author_association ?? null,
+    labels: v.labels.map((label) => label.name),
+    isPullRequest: v.pull_request !== undefined,
+  };
 }
 
 function repoBase(ref: RepoRef): Result<string, ForgeError> {

@@ -269,7 +269,7 @@ First the GitHub calls the products are waiting for (PLAN, Modules), then PLAN's
 - Acceptance: tests against the fake HTTP client for each call, pagination stopped at the limit, a missing issue or file (`NOT_FOUND`), a directory where a file was expected, base64 decoding, the size cap and rejected paths.
 
 ### FC-036 Remove labels and create issues
-- Status: todo
+- Status: review
 - Size: S
 - Depends on: FC-009
 - Goal: `removeLabel(ref, number, name)` (a label that is already gone is a success) and `createIssue(ref, { title, body, labels? })` on `GitHubRest`. The label name is percent-encoded as one path segment, and `.`, `..` and empty names are `INVALID_INPUT`, so a name can never turn the call into remove-all-labels. Creating an issue is retried only after a rate limit, so it is never created twice.
