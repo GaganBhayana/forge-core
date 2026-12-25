@@ -3,12 +3,13 @@ import assert from 'node:assert/strict';
 import {
   MAX_DISPATCH_INPUTS,
   MAX_DISPATCH_INPUTS_CHARS,
+  DEFAULT_ARTIFACT_MAX_BYTES,
   createGitHubRest,
   errorFromResponse,
   parseLinkHeader,
   type GitHubRestOptions,
 } from './rest.ts';
-import { FakeHttpClient, jsonResponse, type FakeReply } from '../http/fake.ts';
+import { FakeHttpClient, bytesResponse, jsonResponse, type FakeReply } from '../http/fake.ts';
 import { FakeClock } from '../util/clock.ts';
 import { ForgeError } from '../util/errors.ts';
 
@@ -611,6 +612,103 @@ describe('createGitHubRest workflow runs', () => {
     assert.deepEqual(result.value[0]?.steps?.map((s) => [s.number, s.name, s.conclusion]), [[1, 'Set up job', 'success'], [2, 'Run tests', 'failure']]);
     assert.equal('runner_name' in (result.value[0] ?? {}), false);
     assert.deepEqual(http.requests.map((r) => r.url), [`${API}/repos/octo/hello-world/actions/runs/42/jobs?per_page=100`, page2]);
+  });
+});
+
+describe('createGitHubRest run artifacts', () => {
+  const artifact = (id: number, name: string, expired = false) => ({
+    id,
+    node_id: 'x',
+    name,
+    size_in_bytes: 120,
+    expired,
+    archive_download_url: `${API}/repos/octo/hello-world/actions/artifacts/${id}/zip`,
+    created_at: '2023-11-14T22:13:20Z',
+    expires_at: '2024-02-12T22:13:20Z',
+  });
+  const zip = new Uint8Array([0x50, 0x4b, 0x05, 0x06]);
+  const signed = 'https://pipelines.example.net/blob/a.zip?sig=SECRET';
+  const redirect = (location: string): FakeReply => ({ status: 302, headers: { location }, body: '' });
+
+  it('lists the artifacts of a run, following pagination', async () => {
+    const { http, gh } = setup([
+      jsonResponse(200, { total_count: 2, artifacts: [artifact(1, 'junit')] }, { link: `<${API}/repos/octo/hello-world/actions/runs/42/artifacts?per_page=100&page=2>; rel="next"` }),
+      jsonResponse(200, { total_count: 2, artifacts: [artifact(2, 'logs', true)] }),
+    ]);
+    const result = await gh.listRunArtifacts(REF, 42);
+    assert.ok(result.ok);
+    assert.deepEqual(result.value.map((a) => [a.id, a.name, a.expired]), [[1, 'junit', false], [2, 'logs', true]]);
+    assert.equal(http.requests[0]?.url, `${API}/repos/octo/hello-world/actions/runs/42/artifacts?per_page=100`);
+  });
+
+  it('downloads an artifact from the signed redirect without the token', async () => {
+    const { http, gh } = setup([redirect(signed), bytesResponse(200, zip)]);
+    const result = await gh.downloadArtifact(REF, 9, { maxBytes: 100 });
+    assert.ok(result.ok);
+    assert.deepEqual(result.value, zip);
+    const [api, blob] = http.requests;
+    assert.equal(api?.url, `${API}/repos/octo/hello-world/actions/artifacts/9/zip`);
+    assert.equal(api?.headers?.['authorization'], 'Bearer ghs_test');
+    assert.equal(blob?.url, signed);
+    assert.equal(blob?.responseType, 'bytes');
+    assert.equal(blob?.maxResponseBytes, 100);
+    assert.ok(!Object.keys(blob?.headers ?? {}).some((name) => name.toLowerCase() === 'authorization'));
+  });
+
+  it('uses the default cap when none is given', async () => {
+    const { http, gh } = setup([redirect(signed), bytesResponse(200, zip)]);
+    assert.ok((await gh.downloadArtifact(REF, 9)).ok);
+    assert.equal(http.requests[1]?.maxResponseBytes, DEFAULT_ARTIFACT_MAX_BYTES);
+  });
+
+  for (const [label, location] of [
+    ['http', 'http://pipelines.example.net/a.zip?sig=SECRET'],
+    ['relative', '/a.zip'],
+    ['credentials', 'https://user:pw@pipelines.example.net/a.zip'],
+    ['missing', ''],
+  ] as const) {
+    it(`refuses a ${label} redirect location without fetching it`, async () => {
+      const { http, gh } = setup([redirect(location)]);
+      const result = await gh.downloadArtifact(REF, 9);
+      assert.ok(!result.ok);
+      assert.equal(result.error.code, 'UPSTREAM');
+      assert.doesNotMatch(result.error.message, /SECRET|pw/);
+      assert.equal(http.requests.length, 1);
+    });
+  }
+
+  it('does not follow a second redirect', async () => {
+    const { http, gh } = setup([redirect(signed), redirect('https://elsewhere.example/b.zip')]);
+    const result = await gh.downloadArtifact(REF, 9);
+    assert.ok(!result.ok);
+    assert.equal(result.error.code, 'UPSTREAM');
+    assert.match(result.error.message, /further redirect is not followed/);
+    assert.doesNotMatch(result.error.message, /SECRET/);
+    assert.equal(http.requests.length, 2);
+  });
+
+  it('maps an expired artifact (410) to NOT_FOUND', async () => {
+    const { gh } = setup([jsonResponse(410, { message: 'Artifact has expired' })]);
+    const result = await gh.downloadArtifact(REF, 9);
+    assert.ok(!result.ok);
+    assert.equal(result.error.code, 'NOT_FOUND');
+  });
+
+  it('refuses a body over the cap even from a client that ignores it', async () => {
+    const { gh } = setup([redirect(signed), bytesResponse(200, new Uint8Array(101))]);
+    const result = await gh.downloadArtifact(REF, 9, { maxBytes: 100 });
+    assert.ok(!result.ok);
+    assert.equal(result.error.code, 'UPSTREAM');
+    assert.equal(result.error.details['limit'], 'maxResponseBytes');
+  });
+
+  it('refuses a bad cap or id before sending', async () => {
+    const { http, gh } = setup([]);
+    for (const result of [await gh.downloadArtifact(REF, 9, { maxBytes: 0 }), await gh.downloadArtifact(REF, -1)]) {
+      assert.ok(!result.ok);
+      assert.equal(result.error.code, 'INVALID_INPUT');
+    }
+    assert.equal(http.requests.length, 0);
   });
 });
 

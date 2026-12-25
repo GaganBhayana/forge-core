@@ -92,6 +92,34 @@ describe('createFetchClient', () => {
     assert.throws(() => createFetchClient({ timeoutMs: 0 }), RangeError);
     assert.throws(() => createFetchClient({ maxResponseBytes: 1.5 }), RangeError);
   });
+
+  it('returns the raw body as bytes when asked, under a per-request cap', async () => {
+    const raw = new Uint8Array([0x50, 0x4b, 0xff, 0x00, 0xc3]);
+    const { fetch } = fakeFetch(() => new Response(raw, { status: 200 }));
+    const client = createFetchClient({ fetch, maxResponseBytes: 1 });
+    const result = await client.request({ method: 'GET', url: 'https://blob.example/a.zip', responseType: 'bytes', maxResponseBytes: 5 });
+    assert.ok(result.ok);
+    assert.equal(result.value.body, '');
+    assert.deepEqual(result.value.bytes, raw);
+    assert.equal(result.value.bytes?.buffer.byteLength, 5);
+  });
+
+  it('refuses a bytes body over the per-request cap', async () => {
+    const { fetch } = fakeFetch(() => new Response(new Uint8Array(10), { status: 200 }));
+    const result = await createFetchClient({ fetch }).request({ method: 'GET', url: 'https://blob.example/a.zip?sig=secret', responseType: 'bytes', maxResponseBytes: 4 });
+    assert.ok(!result.ok);
+    assert.equal(result.error.code, 'UPSTREAM');
+    assert.equal(result.error.message, 'GET https://blob.example/a.zip: response body over 4 bytes');
+    assert.equal(result.error.details['limit'], 'maxResponseBytes');
+  });
+
+  it('refuses an invalid per-request cap before sending', async () => {
+    const { fetch, calls } = fakeFetch(() => new Response(''));
+    const result = await createFetchClient({ fetch }).request({ method: 'GET', url: 'https://blob.example/a', maxResponseBytes: 0 });
+    assert.ok(!result.ok);
+    assert.equal(result.error.code, 'INVALID_INPUT');
+    assert.equal(calls.length, 0);
+  });
 });
 
 describe('describeTarget', () => {

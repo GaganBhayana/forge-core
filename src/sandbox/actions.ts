@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import type { GitHubRest, RepoRef, WorkflowId, WorkflowJob, WorkflowRun } from '../github/rest.ts';
+import { DEFAULT_ARTIFACT_MAX_BYTES, type GitHubRest, type RepoRef, type WorkflowId, type WorkflowJob, type WorkflowRun } from '../github/rest.ts';
 import { systemClock, type Clock } from '../util/clock.ts';
-import { ForgeError } from '../util/errors.ts';
+import { ForgeError, type ErrorCode } from '../util/errors.ts';
 import { err, ok, type Result } from '../util/result.ts';
+import { DEFAULT_ZIP_LIMITS, readZip } from './zip.ts';
 
 /** Name of the input that carries the run's correlation id. The workflow must declare it. */
 export const CORRELATION_INPUT = 'correlation_id';
@@ -31,8 +32,12 @@ const CLOCK_SKEW_MS = 5 * 60_000;
 /** What a correlation id may look like, so it is safe in a run title and a log line. */
 const CORRELATION_ID = /^[A-Za-z0-9_-]{8,64}$/;
 
-/** The REST calls the runner makes; a {@link GitHubRest} has them. */
-export type ActionsGitHub = Pick<GitHubRest, 'dispatchWorkflow' | 'listWorkflowRuns' | 'getWorkflowRun' | 'listRunJobs'>;
+/**
+ * The REST calls the runner makes; a {@link GitHubRest} has them. `listRunArtifacts` and
+ * `downloadArtifact` are only needed by runs that set `collect`.
+ */
+export type ActionsGitHub = Pick<GitHubRest, 'dispatchWorkflow' | 'listWorkflowRuns' | 'getWorkflowRun' | 'listRunJobs'> &
+  Partial<Pick<GitHubRest, 'listRunArtifacts' | 'downloadArtifact'>>;
 
 /** Options for {@link createActionsDispatchRunner}. */
 export interface ActionsDispatchRunnerOptions {
@@ -68,6 +73,65 @@ export interface ActionsRunOptions {
   readonly inputs?: Readonly<Record<string, string>>;
   /** Stop waiting after this many milliseconds from the dispatch. Defaults to {@link DEFAULT_ACTIONS_TIMEOUT_MS}. */
   readonly timeoutMs?: number;
+  /**
+   * Bring back the files of the artifacts the run uploaded (see {@link ActionsRunOutput.artifacts}).
+   * Needs a token with `actions: read`. Bad options throw.
+   */
+  readonly collect?: ActionsCollectOptions;
+}
+
+/** Caps for {@link ActionsRunOptions.collect}, as for the local and Docker runners' `collect`. */
+export interface ActionsCollectOptions {
+  /** Most files to return, over all artifacts. A non-negative integer. */
+  readonly maxFiles: number;
+  /** Most extracted bytes to return, over all artifacts. A non-negative integer. */
+  readonly maxBytes: number;
+  /** Most bytes of one artifact's zip to download. A positive integer; defaults to {@link DEFAULT_ARTIFACT_MAX_BYTES}. */
+  readonly maxArchiveBytes?: number;
+}
+
+/** One file from an artifact of the run. */
+export interface ActionsArtifactFile {
+  /** The artifact's name. Untrusted text from the workflow. */
+  readonly artifact: string;
+  /** The file's path in the artifact, `/`-separated and checked by `readZip`. Untrusted text. */
+  readonly path: string;
+  readonly bytes: Uint8Array;
+}
+
+/** Why an artifact's files were not returned. */
+export type ActionsArtifactSkipReason =
+  /** GitHub no longer keeps it. */
+  | 'expired'
+  /** Its zip is larger than `maxArchiveBytes`, or has more entries than `readZip` allows. */
+  | 'too-large'
+  /** The download failed; `code` says how. */
+  | 'download-failed'
+  /** `readZip` refused the archive; `code` says how. */
+  | 'bad-zip';
+
+/** An artifact whose files were not returned. */
+export interface ActionsArtifactSkip {
+  readonly artifact: string;
+  readonly reason: ActionsArtifactSkipReason;
+  readonly code?: ErrorCode;
+}
+
+/** How artifact collection went. Problems are reported here, never as an error, since the run already happened. */
+export interface ActionsArtifactReport {
+  /** False when the artifacts could not be listed; `listError` says why and nothing was collected. */
+  readonly listed: boolean;
+  readonly listError?: ErrorCode;
+  /** Artifacts the run has, expired ones included. */
+  readonly artifactsFound: number;
+  /** Bytes returned, summed over the files. */
+  readonly totalBytes: number;
+  readonly skipped: readonly ActionsArtifactSkip[];
+  /**
+   * The cap that stopped collection, or `null`. An artifact whose files would pass `maxBytes`
+   * is not returned at all and stops collection; `maxFiles` stops it mid-artifact.
+   */
+  readonly limit: 'maxFiles' | 'maxBytes' | null;
 }
 
 /** One step of a job. Names come from the workflow file and are untrusted text. */
@@ -104,6 +168,10 @@ export interface ActionsRunOutput {
   readonly jobs: readonly ActionsJobOutcome[];
   /** Milliseconds from the dispatch to reading the jobs. */
   readonly durationMs: number;
+  /** Files of the run's artifacts, artifact by artifact in GitHub's order; only when the run set `collect`. */
+  readonly artifacts?: readonly ActionsArtifactFile[];
+  /** What artifact collection found and skipped; only when the run set `collect`. */
+  readonly artifactReport?: ActionsArtifactReport;
 }
 
 /** Runs one job per call in a repository's own GitHub Actions workflow. */
@@ -160,6 +228,7 @@ export function createActionsDispatchRunner(options: ActionsDispatchRunnerOption
   return {
     async run(runOptions = {}) {
       const timeoutMs = checkPositive('timeoutMs', runOptions.timeoutMs ?? DEFAULT_ACTIONS_TIMEOUT_MS);
+      const collect = runOptions.collect === undefined ? undefined : checkCollect(runOptions.collect, github);
       const inputs = runOptions.inputs ?? {};
       if (Object.hasOwn(inputs, CORRELATION_INPUT)) {
         return err(
@@ -234,9 +303,100 @@ export function createActionsDispatchRunner(options: ActionsDispatchRunnerOption
         return err(withContext(last, 'jobs', jobsContext));
       }
       if (!jobs.ok) return err(withContext(jobs.error, 'jobs', jobsContext));
-      return ok(output(correlationId, completed, jobs.value, clock.now() - startedAt));
+      const result = output(correlationId, completed, jobs.value, clock.now() - startedAt);
+      if (collect === undefined) return ok(result);
+      return ok({ ...result, ...(await collectRunArtifacts(collect.github, repo, completed.id, collect.options)) });
     },
   };
+}
+
+interface CheckedCollect {
+  readonly options: Required<ActionsCollectOptions>;
+  readonly github: Required<Pick<GitHubRest, 'listRunArtifacts' | 'downloadArtifact'>>;
+}
+
+function checkCollect(collect: ActionsCollectOptions, github: ActionsGitHub): CheckedCollect {
+  if (typeof collect !== 'object' || collect === null) throw new TypeError('collect must be { maxFiles, maxBytes, maxArchiveBytes? }');
+  const { listRunArtifacts, downloadArtifact } = github;
+  if (typeof listRunArtifacts !== 'function' || typeof downloadArtifact !== 'function') {
+    throw new TypeError('collect needs a github client with listRunArtifacts and downloadArtifact');
+  }
+  const maxArchiveBytes = collect.maxArchiveBytes ?? DEFAULT_ARTIFACT_MAX_BYTES;
+  for (const [name, value, min] of [['maxFiles', collect.maxFiles, 0], ['maxBytes', collect.maxBytes, 0], ['maxArchiveBytes', maxArchiveBytes, 1]] as const) {
+    if (!Number.isSafeInteger(value) || value < min) {
+      throw new RangeError(`collect.${name} must be ${min === 0 ? 'a non-negative' : 'a positive'} integer, got ${String(value)}`);
+    }
+  }
+  return {
+    options: { maxFiles: collect.maxFiles, maxBytes: collect.maxBytes, maxArchiveBytes },
+    github: { listRunArtifacts: listRunArtifacts.bind(github), downloadArtifact: downloadArtifact.bind(github) },
+  };
+}
+
+/**
+ * Downloads each unexpired artifact of a finished run and reads its zip with `readZip`
+ * (FC-032), returning regular files under the caps. Directory entries are dropped.
+ */
+async function collectRunArtifacts(
+  github: CheckedCollect['github'],
+  repo: RepoRef,
+  runId: number,
+  options: Required<ActionsCollectOptions>,
+): Promise<{ artifacts: ActionsArtifactFile[]; artifactReport: ActionsArtifactReport }> {
+  const files: ActionsArtifactFile[] = [];
+  const skipped: ActionsArtifactSkip[] = [];
+  let totalBytes = 0;
+  let limit: ActionsArtifactReport['limit'] = null;
+  const listed = await github.listRunArtifacts(repo, runId);
+  if (!listed.ok) {
+    return {
+      artifacts: files,
+      artifactReport: { listed: false, listError: listed.error.code, artifactsFound: 0, totalBytes, skipped, limit },
+    };
+  }
+  for (const artifact of listed.value) {
+    const name = artifact.name;
+    if (artifact.expired) {
+      skipped.push({ artifact: name, reason: 'expired' });
+      continue;
+    }
+    if (files.length >= options.maxFiles) {
+      limit = 'maxFiles';
+      break;
+    }
+    if (artifact.size_in_bytes > options.maxArchiveBytes) {
+      skipped.push({ artifact: name, reason: 'too-large' });
+      continue;
+    }
+    const zip = await github.downloadArtifact(repo, artifact.id, { maxBytes: options.maxArchiveBytes });
+    if (!zip.ok) {
+      const tooLarge = zip.error.details['limit'] === 'maxResponseBytes';
+      skipped.push({ artifact: name, reason: tooLarge ? 'too-large' : 'download-failed', code: zip.error.code });
+      continue;
+    }
+    const remaining = options.maxBytes - totalBytes;
+    const archive = readZip(zip.value, { maxEntries: DEFAULT_ZIP_LIMITS.maxEntries, maxEntryBytes: remaining, maxTotalBytes: remaining });
+    if (!archive.ok) {
+      const cap = archive.error.code === 'BUDGET_EXCEEDED' ? archive.error.details['limit'] : undefined;
+      if (cap === 'maxTotalBytes' || cap === 'maxEntryBytes') {
+        limit = 'maxBytes';
+        break;
+      }
+      skipped.push({ artifact: name, reason: cap === 'maxEntries' ? 'too-large' : 'bad-zip', code: archive.error.code });
+      continue;
+    }
+    for (const entry of archive.value.entries) {
+      if (entry.directory) continue;
+      if (files.length >= options.maxFiles) {
+        limit = 'maxFiles';
+        break;
+      }
+      files.push({ artifact: name, path: entry.name, bytes: entry.bytes });
+      totalBytes += entry.size;
+    }
+    if (limit !== null) break;
+  }
+  return { artifacts: files, artifactReport: { listed: true, artifactsFound: listed.value.length, totalBytes, skipped, limit } };
 }
 
 /** What {@link pollUntil} gives when the deadline passes: the last attempt's error, if it failed. */

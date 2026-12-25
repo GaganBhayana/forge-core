@@ -10,7 +10,8 @@ import {
 } from './actions.ts';
 import { parseYaml, type YamlValue } from '../config/yaml.ts';
 import { createGitHubRest } from '../github/rest.ts';
-import { FakeHttpClient, jsonResponse, type FakeReply } from '../http/fake.ts';
+import { FakeHttpClient, bytesResponse, jsonResponse, type FakeReply } from '../http/fake.ts';
+import { buildZip, type TestZipEntry } from '../../test/helpers/zip.ts';
 import type { HttpRequest } from '../http/client.ts';
 import { FakeClock } from '../util/clock.ts';
 
@@ -63,6 +64,8 @@ interface Script {
   readonly get?: readonly FakeReply[];
   /** One reply for every jobs read, or a list used in order like the others. */
   readonly jobs?: FakeReply | readonly FakeReply[];
+  /** Replies to any other request (artifact listing and downloads); undefined means unexpected. */
+  readonly other?: (request: HttpRequest) => FakeReply | undefined;
 }
 
 function fakeGitHub(script: Script, options: Partial<ActionsDispatchRunnerOptions> = {}) {
@@ -89,6 +92,8 @@ function fakeGitHub(script: Script, options: Partial<ActionsDispatchRunnerOption
     if (request.method === 'GET' && /\/actions\/runs\/\d+$/.test(url.pathname)) {
       return pick(script.get ?? [], gets++);
     }
+    const reply = script.other?.(request);
+    if (reply !== undefined) return reply;
     throw new Error(`unexpected request ${request.method} ${request.url}`);
   });
   // One attempt per request, so the runner's own handling of RATE_LIMITED is what the tests see.
@@ -389,6 +394,139 @@ describe('createActionsDispatchRunner', () => {
     await assert.rejects(runner.run({ timeoutMs: Number.NaN }), RangeError);
     const bad = createActionsDispatchRunner({ ...base, correlationId: () => 'has space' });
     await assert.rejects(bad.run(), /correlationId\(\) must return/);
+  });
+});
+
+describe('createActionsDispatchRunner artifacts', () => {
+  interface FakeArtifact {
+    readonly id: number;
+    readonly name: string;
+    readonly expired?: boolean;
+    readonly size?: number;
+    /** The zip, or a reply for the signed URL. */
+    readonly zip?: Uint8Array | FakeReply;
+    /** Where the API redirects; defaults to a signed https URL. */
+    readonly location?: string;
+  }
+  const zipOf = (...entries: TestZipEntry[]) => buildZip(entries);
+  const text = (bytes: Uint8Array) => Buffer.from(bytes).toString('utf8');
+
+  function withArtifacts(artifacts: readonly FakeArtifact[], listReply?: FakeReply) {
+    return fakeGitHub({
+      list: [mine('completed', 'success')],
+      other: (request) => {
+        const url = new URL(request.url);
+        if (url.pathname.endsWith('/actions/runs/77/artifacts')) {
+          return (
+            listReply ??
+            jsonResponse(200, {
+              total_count: artifacts.length,
+              artifacts: artifacts.map((a) => ({ id: a.id, name: a.name, expired: a.expired ?? false, size_in_bytes: a.size ?? 100 })),
+            })
+          );
+        }
+        const api = /\/actions\/artifacts\/(\d+)\/zip$/.exec(url.pathname);
+        if (api !== null) {
+          const a = artifacts.find((x) => x.id === Number(api[1]));
+          return { status: 302, headers: { location: a?.location ?? `https://blob.example/${a?.id}.zip?sig=SECRET` }, body: '' };
+        }
+        if (url.host === 'blob.example') {
+          const a = artifacts.find((x) => url.pathname === `/${x.id}.zip`);
+          const zip = a?.zip ?? zipOf();
+          return zip instanceof Uint8Array ? bytesResponse(200, zip) : zip;
+        }
+        return undefined;
+      },
+    });
+  }
+
+  it('returns the files of each artifact, downloaded without the token', async () => {
+    const { http, runner } = withArtifacts([
+      { id: 1, name: 'junit', zip: zipOf({ name: 'reports/' }, { name: 'reports/a.xml', data: '<a/>' }) },
+      { id: 2, name: 'logs', zip: zipOf({ name: 'run.log', data: 'ok', method: 8 }) },
+    ]);
+    const result = await runner.run({ collect: { maxFiles: 10, maxBytes: 1_000 } });
+    assert.ok(result.ok, result.ok ? '' : result.error.message);
+    assert.equal(result.value.conclusion, 'success');
+    assert.deepEqual(
+      result.value.artifacts?.map((f) => [f.artifact, f.path, text(f.bytes)]),
+      [['junit', 'reports/a.xml', '<a/>'], ['logs', 'run.log', 'ok']],
+    );
+    assert.deepEqual(result.value.artifactReport, { listed: true, artifactsFound: 2, totalBytes: 6, skipped: [], limit: null });
+    const blobs = http.requests.filter((r) => r.url.startsWith('https://blob.example/'));
+    assert.equal(blobs.length, 2);
+    for (const blob of blobs) assert.ok(!Object.keys(blob.headers ?? {}).some((h) => h.toLowerCase() === 'authorization'));
+  });
+
+  it('skips expired artifacts, refused zips, failed downloads and non-https redirects', async () => {
+    const { http, runner } = withArtifacts([
+      { id: 1, name: 'old', expired: true },
+      { id: 2, name: 'evil', zip: zipOf({ name: '../escape', data: 'x' }) },
+      { id: 3, name: 'plain', location: 'http://blob.example/3.zip' },
+      { id: 4, name: 'gone', zip: jsonResponse(404, { message: 'nope' }) },
+      { id: 5, name: 'good', zip: zipOf({ name: 'a.txt', data: 'a' }) },
+    ]);
+    const result = await runner.run({ collect: { maxFiles: 10, maxBytes: 100 } });
+    assert.ok(result.ok);
+    assert.deepEqual(result.value.artifacts?.map((f) => f.path), ['a.txt']);
+    assert.deepEqual(result.value.artifactReport?.skipped, [
+      { artifact: 'old', reason: 'expired' },
+      { artifact: 'evil', reason: 'bad-zip', code: 'INVALID_INPUT' },
+      { artifact: 'plain', reason: 'download-failed', code: 'UPSTREAM' },
+      { artifact: 'gone', reason: 'download-failed', code: 'NOT_FOUND' },
+    ]);
+    assert.ok(!http.requests.some((r) => r.url.startsWith('http://')));
+    assert.ok(!http.requests.some((r) => r.url.includes('/artifacts/1/zip')), 'an expired artifact is not downloaded');
+  });
+
+  it('stops at maxFiles mid-artifact and at maxBytes before an artifact that would pass it', async () => {
+    const two = zipOf({ name: 'a', data: '12345' }, { name: 'b', data: '67890' });
+    const files = withArtifacts([{ id: 1, name: 'x', zip: two }, { id: 2, name: 'y', zip: two }]);
+    const byFiles = await files.runner.run({ collect: { maxFiles: 1, maxBytes: 1_000 } });
+    assert.ok(byFiles.ok);
+    assert.deepEqual(byFiles.value.artifacts?.map((f) => f.path), ['a']);
+    assert.equal(byFiles.value.artifactReport?.limit, 'maxFiles');
+
+    const bytes = withArtifacts([{ id: 1, name: 'x', zip: two }, { id: 2, name: 'y', zip: two }]);
+    const byBytes = await bytes.runner.run({ collect: { maxFiles: 10, maxBytes: 15 } });
+    assert.ok(byBytes.ok);
+    assert.deepEqual(byBytes.value.artifacts?.map((f) => `${f.artifact}/${f.path}`), ['x/a', 'x/b']);
+    assert.equal(byBytes.value.artifactReport?.totalBytes, 10);
+    assert.equal(byBytes.value.artifactReport?.limit, 'maxBytes');
+  });
+
+  it('skips an artifact larger than maxArchiveBytes without downloading it, and caps the download', async () => {
+    const { http, runner } = withArtifacts([
+      { id: 1, name: 'huge', size: 5_000 },
+      { id: 2, name: 'lying', size: 10, zip: zipOf({ name: 'a', data: 'x'.repeat(4_000) }) },
+    ]);
+    const result = await runner.run({ collect: { maxFiles: 10, maxBytes: 100_000, maxArchiveBytes: 1_000 } });
+    assert.ok(result.ok);
+    assert.deepEqual(result.value.artifactReport?.skipped.map((s) => [s.artifact, s.reason]), [['huge', 'too-large'], ['lying', 'too-large']]);
+    assert.ok(!http.requests.some((r) => r.url.includes('/artifacts/1/zip')));
+    assert.equal(http.requests.find((r) => r.url.startsWith('https://blob.example/2'))?.maxResponseBytes, 1_000);
+  });
+
+  it('keeps the run outcome when the artifacts cannot be listed', async () => {
+    const { runner } = withArtifacts([], jsonResponse(403, { message: 'Resource not accessible by integration' }));
+    const result = await runner.run({ collect: { maxFiles: 10, maxBytes: 100 } });
+    assert.ok(result.ok);
+    assert.equal(result.value.conclusion, 'success');
+    assert.deepEqual(result.value.artifacts, []);
+    assert.equal(result.value.artifactReport?.listed, false);
+    assert.equal(result.value.artifactReport?.listError, 'UNAUTHORIZED');
+  });
+
+  it('leaves artifacts out unless collect is set, and throws for bad collect options', async () => {
+    const plain = await withArtifacts([{ id: 1, name: 'x' }]).runner.run();
+    assert.ok(plain.ok);
+    assert.equal('artifacts' in plain.value, false);
+    const { runner } = withArtifacts([]);
+    await assert.rejects(runner.run({ collect: { maxFiles: -1, maxBytes: 1 } }), /collect.maxFiles must be a non-negative integer/);
+    await assert.rejects(runner.run({ collect: { maxFiles: 1, maxBytes: 1, maxArchiveBytes: 0 } }), /collect.maxArchiveBytes must be a positive/);
+    const base = { github: createGitHubRest({ http: new FakeHttpClient([]), token: 't' }), repo: REPO, workflowFile: 'x.yml', ref: 'main' };
+    const noDownload = createActionsDispatchRunner({ ...base, github: { ...base.github, downloadArtifact: undefined } as never });
+    await assert.rejects(noDownload.run({ collect: { maxFiles: 1, maxBytes: 1 } }), /listRunArtifacts and downloadArtifact/);
   });
 });
 
