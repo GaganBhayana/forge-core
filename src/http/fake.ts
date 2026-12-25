@@ -18,6 +18,12 @@ export function jsonResponse(status: number, body: unknown, headers: Record<stri
   };
 }
 
+/** Builds a binary response for tests, as a client returns it for `responseType: 'bytes'`. */
+export function bytesResponse(status: number, bytes: Uint8Array, headers: Record<string, string> = {}): HttpResponse {
+  const lower = Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]));
+  return { status, headers: { 'content-type': 'application/zip', ...lower }, body: '', bytes };
+}
+
 /**
  * An in-memory {@link HttpClient} for tests. Give it a list of replies, used in
  * order, or a handler function. Every request is recorded in `requests`.

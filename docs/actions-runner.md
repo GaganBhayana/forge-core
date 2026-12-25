@@ -28,6 +28,15 @@ if (result.ok) console.log(result.value.conclusion, result.value.url);
 - **Rate limits.** A poll that is `RATE_LIMITED` does not end the run. The next wait doubles (up to `maxPollMs`, 2 minutes by default) and is at least the error's `retryAfterMs`; the next successful poll goes back to `pollMs` (10 seconds by default). A timeout whose last poll was rate limited says so in its message and in `details.lastError`, so it is not mistaken for a workflow that never started. The jobs of a completed run are read the same way, with at least `maxPollMs` allowed past `timeoutMs` so a finished run's outcome is not lost to one rate limit; if the read is still rate limited, the result is `RATE_LIMITED` with the run's `conclusion` in `details`.
 - **Other errors** end the call with the stage (`dispatch`, `find`, `wait` or `jobs`) and the correlation id in `details`. After a dispatch that failed with `UPSTREAM` or `TIMEOUT` the run may still have started, so the id is there to look for it.
 
+## Artifacts
+
+Pass `collect: { maxFiles, maxBytes, maxArchiveBytes? }` to `run` to get back the files the workflow uploaded with `actions/upload-artifact`. After the run completes, the runner lists the run's artifacts and, for each one that has not expired, downloads its zip and reads it with `readZip`. The result gains `artifacts: { artifact, path, bytes }[]` (artifact by artifact, directory entries dropped) and an `artifactReport` (`listed`, `artifactsFound`, `totalBytes`, `skipped`, `limit`).
+
+- **The token stays on GitHub.** GitHub answers the download with a redirect to a signed URL on another host. The REST client fetches that URL once, without the `authorization` header, only if it is `https`, and refuses a further redirect.
+- **Caps.** `maxFiles` and `maxBytes` work as in the local and Docker runners' `collect`, summed over all artifacts. `maxFiles` can stop in the middle of an artifact; an artifact whose files would pass `maxBytes` is not returned and stops collection. `maxArchiveBytes` (64 MiB by default) caps each zip download, and an artifact GitHub lists as larger is not downloaded.
+- **Problems never fail the run.** An expired artifact, a failed download, a zip `readZip` refuses (unsafe names, symlinks, bad CRC and so on) and a listing that fails are reported in `artifactReport`, and the run's conclusion and jobs are still returned.
+- **Untrusted content.** The command under test can upload anything, so artifact names, paths and bytes are untrusted. Listing and downloading need `actions: read`.
+
 ## The workflow
 
 Add this file to the default branch (GitHub only offers `workflow_dispatch` for workflows it finds there) and to the branch you dispatch on. Adapt the inputs to what your product sends; keep `correlation_id`, `run-name`, the permissions and the way inputs reach the shell.

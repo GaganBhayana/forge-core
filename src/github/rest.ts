@@ -123,6 +123,15 @@ const workflowJobSchema = object({
   completed_at: optional(nullable(string())),
   steps: optional(array(workflowStepSchema)),
 });
+const artifactSchema = object({
+  id: int(),
+  name: string(),
+  size_in_bytes: int(),
+  expired: boolean(),
+  created_at: optional(nullable(string())),
+  expires_at: optional(nullable(string())),
+});
+const artifactsPageSchema = object({ artifacts: array(artifactSchema) });
 const workflowRunsPageSchema = object({ workflow_runs: array(workflowRunSchema) });
 const workflowJobsPageSchema = object({ jobs: array(workflowJobSchema) });
 
@@ -197,6 +206,15 @@ export type CheckRun = Infer<typeof checkRunSchema>;
 export type WorkflowRun = Infer<typeof workflowRunSchema>;
 /** One job of a workflow run, with its steps. */
 export type WorkflowJob = Infer<typeof workflowJobSchema>;
+
+/** An artifact a workflow run uploaded. `name` is untrusted text from the workflow. */
+export type RunArtifactInfo = Infer<typeof artifactSchema>;
+
+/** Options for {@link GitHubRest.downloadArtifact}. */
+export interface DownloadArtifactOptions {
+  /** Most bytes of the zip to read. A positive integer; defaults to {@link DEFAULT_ARTIFACT_MAX_BYTES}. */
+  readonly maxBytes?: number;
+}
 
 /** A workflow file name in `.github/workflows` (such as `repro.yml`) or the workflow's numeric id. */
 export type WorkflowId = string | number;
@@ -313,7 +331,20 @@ export interface GitHubRest {
   getWorkflowRun(ref: RepoRef, runId: number): Promise<Result<WorkflowRun, ForgeError>>;
   /** Jobs of a run's latest attempt, with their steps, following `Link` pagination. */
   listRunJobs(ref: RepoRef, runId: number): Promise<Result<WorkflowJob[], ForgeError>>;
+  /** Artifacts a workflow run uploaded, following `Link` pagination; expired ones are listed with `expired: true`. */
+  listRunArtifacts(ref: RepoRef, runId: number): Promise<Result<RunArtifactInfo[], ForgeError>>;
+  /**
+   * Downloads an artifact's zip. GitHub answers with a redirect to a signed URL on another
+   * origin; that URL must be `https` and is fetched once, without the token, and a further
+   * redirect is refused (`UPSTREAM`). A zip over `maxBytes` is `UPSTREAM` with
+   * `details.limit`; an expired artifact (410) is `NOT_FOUND`. The signed URL's query is never
+   * put in a message.
+   */
+  downloadArtifact(ref: RepoRef, artifactId: number, options?: DownloadArtifactOptions): Promise<Result<Uint8Array, ForgeError>>;
 }
+
+/** Cap on an artifact zip's size when {@link DownloadArtifactOptions.maxBytes} is left out: 64 MiB. */
+export const DEFAULT_ARTIFACT_MAX_BYTES = 64 * 1024 * 1024;
 
 /** Most inputs a `workflow_dispatch` accepts (GitHub's limit). */
 export const MAX_DISPATCH_INPUTS = 25;
@@ -342,7 +373,7 @@ const BAD_REF = /[\s\u0000-\u001f\u007f~^:?*[\\]/;
  *
  * Failures map to `ForgeError` codes: 401 and 403 to `UNAUTHORIZED`, 404 and
  * 3xx (redirects are not followed; GitHub sends 301 for a renamed repository) to
- * `NOT_FOUND`, 429 and rate-limited 403s to `RATE_LIMITED` (with `retryAfterMs`
+ * `NOT_FOUND` (as is 410 Gone), 429 and rate-limited 403s to `RATE_LIMITED` (with `retryAfterMs`
  * from `retry-after` or `x-ratelimit-reset`), other 4xx to `INVALID_INPUT`, and
  * 5xx, transport and malformed responses to `UPSTREAM`. A token source that
  * rejects with a `ForgeError` gives that error without a retry (the source has
@@ -377,6 +408,7 @@ export function createGitHubRest(options: GitHubRestOptions): GitHubRest {
     url: string,
     body?: unknown,
     idempotent = method !== 'POST',
+    acceptRedirect = false,
   ): Promise<Result<HttpResponse, ForgeError>> {
     const where = describeTarget({ method, url });
     // A ForgeError the token source rejected with is final: the source has its own retry
@@ -404,9 +436,9 @@ export function createGitHubRest(options: GitHubRestOptions): GitHubRest {
         });
         if (!sent.ok) return sent;
         const response = sent.value;
-        return response.status >= 200 && response.status < 300
-          ? ok(response)
-          : err(errorFromResponse(response, where, clock.now()));
+        const success = response.status >= 200 && response.status < 300;
+        const redirect = acceptRedirect && (response.status === 302 || response.status === 303 || response.status === 307);
+        return success || redirect ? ok(response) : err(errorFromResponse(response, where, clock.now()));
       },
       {
         ...retryOptions,
@@ -609,6 +641,26 @@ export function createGitHubRest(options: GitHubRestOptions): GitHubRest {
       const path = repoPath(ref, 'actions/runs', runId);
       return path.ok ? paginate(`${path.value}/jobs`, workflowJobsPageSchema, (page) => page.jobs) : path;
     },
+    async listRunArtifacts(ref, runId) {
+      const path = repoPath(ref, 'actions/runs', runId);
+      return path.ok ? paginate(`${path.value}/artifacts`, artifactsPageSchema, (page) => page.artifacts) : path;
+    },
+    async downloadArtifact(ref, artifactId, downloadOptions = {}) {
+      const maxBytes = downloadOptions.maxBytes ?? DEFAULT_ARTIFACT_MAX_BYTES;
+      if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) return invalid('maxBytes', 'maxBytes must be a positive integer');
+      const path = repoPath(ref, 'actions/artifacts', artifactId);
+      if (!path.ok) return path;
+      const url = `${root}${path.value}/zip`;
+      const where = describeTarget({ method: 'GET', url });
+      const answer = await send('GET', url, undefined, true, true);
+      if (!answer.ok) return answer;
+      if (answer.value.status >= 200 && answer.value.status < 300) {
+        return err(new ForgeError('UPSTREAM', `${where}: expected a redirect to the artifact, got ${answer.value.status}`));
+      }
+      const target = signedUrl(answer.value.headers['location']);
+      if (!target.ok) return err(new ForgeError('UPSTREAM', `${where}: ${target.error}`));
+      return fetchSigned(options.http, target.value, maxBytes, options.userAgent ?? 'forge-core');
+    },
   };
 }
 
@@ -670,6 +722,39 @@ function decodeContent(entry: Infer<typeof contentSchema>, maxBytes: number, whe
     return err(new ForgeError('UPSTREAM', `${where}: decoded ${bytes.byteLength} bytes, GitHub said ${entry.size}`));
   }
   return ok({ path: entry.path, sha: entry.sha, size: entry.size, bytes, text: new TextDecoder().decode(bytes) });
+}
+
+/** Checks the `location` of an artifact redirect: an absolute `https` URL without credentials. */
+function signedUrl(location: string | undefined): Result<string, string> {
+  if (location === undefined || location === '') return err('the redirect has no location');
+  let url: URL;
+  try {
+    url = new URL(location);
+  } catch {
+    return err('the redirect location is not an absolute URL');
+  }
+  if (url.protocol !== 'https:') return err('refusing a redirect to a non-https URL');
+  if (url.username !== '' || url.password !== '') return err('refusing a redirect URL with credentials');
+  return ok(url.href);
+}
+
+/**
+ * Fetches a signed artifact URL once, with no `authorization` header: the signature in the
+ * URL is the credential, and the GitHub token must never reach another origin.
+ */
+async function fetchSigned(http: HttpClient, url: string, maxBytes: number, userAgent: string): Promise<Result<Uint8Array, ForgeError>> {
+  const where = describeTarget({ method: 'GET', url });
+  const sent = await http.request({ method: 'GET', url, headers: { 'user-agent': userAgent }, responseType: 'bytes', maxResponseBytes: maxBytes });
+  if (!sent.ok) return sent;
+  const { status, bytes } = sent.value;
+  if (status >= 300 && status < 400) return err(new ForgeError('UPSTREAM', `${where} returned ${status}; a further redirect is not followed`));
+  if (status === 404 || status === 410) return err(new ForgeError('NOT_FOUND', `${where} returned ${status}`, { details: { status } }));
+  if (status < 200 || status >= 300) return err(new ForgeError('UPSTREAM', `${where} returned ${status}`, { details: { status } }));
+  if (bytes === undefined) return err(new ForgeError('UPSTREAM', `${where}: the HTTP client returned no bytes`));
+  if (bytes.byteLength > maxBytes) {
+    return err(new ForgeError('UPSTREAM', `${where}: response body over ${maxBytes} bytes`, { details: { limit: 'maxResponseBytes' } }));
+  }
+  return ok(bytes);
 }
 
 function invalid(field: string, message: string): Err<ForgeError> {
@@ -866,7 +951,8 @@ export function errorFromResponse(response: HttpResponse, where: string, nowMs: 
     return new ForgeError('RATE_LIMITED', message, { details, ...(retryAfterMs === undefined ? {} : { retryAfterMs }) });
   }
   if (status === 401 || status === 403) return new ForgeError('UNAUTHORIZED', message, { details });
-  if (status === 404) return new ForgeError('NOT_FOUND', message, { details });
+  // 410 Gone: GitHub's answer for an expired artifact or a deleted resource.
+  if (status === 404 || status === 410) return new ForgeError('NOT_FOUND', message, { details });
   if (status >= 400 && status < 500) return new ForgeError('INVALID_INPUT', message, { details });
   return new ForgeError('UPSTREAM', message, { details });
 }
