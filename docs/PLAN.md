@@ -41,7 +41,7 @@ forge-core is the shared engine for five tools (proof, bumpfix, flakehound, tool
 | M1 Foundations | 21 Dec 2026 | util, schema, evidence (Markdown + SARIF), github webhooks + REST basics, llm interface + budget + guard, sandbox local runner. Tag v0.1.0 |
 | M2 GitHub App kit | 15 Jan 2027 | App JWT, installation tokens, check runs, review comments, pagination, rate limits, a `createApp()` server with routing per event. Tag v0.2.0 |
 | M3 Model layer | 31 Jan 2027 | Anthropic + OpenAI-compatible adapters, JSON schema outputs with repair, cache, cost tables. Tag v0.3.0 |
-| M4 Sandboxes | 28 Feb 2027 | Docker runner, Actions dispatch runner, resource accounting, artifacts |
+| M4 Sandboxes | 28 Feb 2027 | Docker runner, Actions dispatch runner, resource accounting, artifacts. Tag v0.4.0 |
 | M5 Hardening | Mar 2027 onward | Fuzz tests for parsers, docs site, examples, npm publish, v1.0 |
 
 ## Quality bar

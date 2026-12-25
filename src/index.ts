@@ -8,7 +8,7 @@
  */
 
 /** The package version. Kept equal to `version` in `package.json` by a test. */
-export const VERSION = '0.3.0';
+export const VERSION = '0.4.0';
 
 export * from './util/index.ts';
 export * as util from './util/index.ts';
