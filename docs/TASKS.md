@@ -244,7 +244,7 @@ Untrusted code (PR heads, repro commands, upgrade fixes) runs here. Every runner
 - Acceptance: tests for collected files, caps, a symlink and a `../` escape skipped, and an empty directory.
 
 ### FC-033b Actions run artifacts
-- Status: review (PR #41)
+- Status: done (PR #41)
 - Size: M
 - Depends on: FC-031, FC-032, FC-033
 - Goal: the Actions runner can return the artifacts its workflow uploaded. The REST client gains `listRunArtifacts(ref, runId)` and `downloadArtifact(ref, artifactId)`: the download answers 302 with a signed URL on another origin, which is fetched without the GitHub token (and without following further redirects), with a byte cap; the HTTP client needs a way to return a body as bytes. The runner reads each zip with `readZip` (FC-032) and returns files as `{ artifact, path, bytes }`, under the same `maxFiles`/`maxBytes` caps as `collect`.
