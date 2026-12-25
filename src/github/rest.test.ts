@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  DEFAULT_CONTENT_MAX_BYTES,
   MAX_DISPATCH_INPUTS,
   MAX_DISPATCH_INPUTS_CHARS,
   DEFAULT_ARTIFACT_MAX_BYTES,
@@ -612,6 +613,177 @@ describe('createGitHubRest workflow runs', () => {
     assert.deepEqual(result.value[0]?.steps?.map((s) => [s.number, s.name, s.conclusion]), [[1, 'Set up job', 'success'], [2, 'Run tests', 'failure']]);
     assert.equal('runner_name' in (result.value[0] ?? {}), false);
     assert.deepEqual(http.requests.map((r) => r.url), [`${API}/repos/octo/hello-world/actions/runs/42/jobs?per_page=100`, page2]);
+  });
+});
+
+describe('createGitHubRest pull request lists, issues and file contents', () => {
+  const listItem = (number: number) => ({
+    id: number,
+    number,
+    title: `PR ${number}`,
+    body: null,
+    state: 'closed',
+    draft: false,
+    html_url: `https://github.com/octo/hello-world/pull/${number}`,
+    user,
+    author_association: 'CONTRIBUTOR',
+    labels: [{ id: 1, name: 'bug' }],
+    merged_at: '2026-12-01T00:00:00Z',
+    created_at: '2026-11-30T00:00:00Z',
+    closed_at: '2026-12-01T00:00:00Z',
+    head: { ref: 'fix', sha: 'aaa', repo: null },
+    base: { ref: 'main', sha: 'bbb', repo: { full_name: 'octo/hello-world' } },
+  });
+  const page = (from: number, count: number, next?: string): FakeReply =>
+    jsonResponse(200, Array.from({ length: count }, (_, i) => listItem(from + i)), next === undefined ? {} : { link: `<${next}>; rel="next"` });
+
+  it('lists pull requests with the filters and keeps the fields products read', async () => {
+    const { http, gh } = setup([page(1, 2)]);
+    const result = await gh.listPullRequests(REF, { state: 'closed', base: 'main', sort: 'updated', direction: 'asc', limit: 10 });
+    assert.ok(result.ok);
+    assert.equal(result.value.length, 2);
+    const first = result.value[0];
+    assert.equal(first?.merged_at, '2026-12-01T00:00:00Z');
+    assert.equal(first?.author_association, 'CONTRIBUTOR');
+    assert.deepEqual(first?.labels, [{ name: 'bug' }]);
+    assert.equal(first?.base.repo.full_name, 'octo/hello-world');
+    assert.equal(http.requests[0]?.url, `${API}/repos/octo/hello-world/pulls?per_page=10&state=closed&sort=updated&direction=asc&base=main`);
+  });
+
+  it('stops paginating at the limit', async () => {
+    const next = `${API}/repos/octo/hello-world/pulls?per_page=100&page=2`;
+    const { http, gh } = setup([page(1, 100, next), page(101, 100, `${next}3`)]);
+    const result = await gh.listPullRequests(REF, { state: 'all', limit: 150 });
+    assert.ok(result.ok);
+    assert.equal(result.value.length, 150);
+    assert.equal(result.value.at(-1)?.number, 150);
+    assert.equal(http.requests.length, 2);
+    const small = setup([page(1, 3, next)]);
+    const three = await small.gh.listPullRequests(REF, { limit: 3 });
+    assert.ok(three.ok);
+    assert.equal(three.value.length, 3);
+    assert.equal(small.http.requests.length, 1, 'no page is read once the limit is reached');
+    assert.match(small.http.requests[0]?.url ?? '', /per_page=3&state=open&sort=created&direction=desc$/);
+  });
+
+  it('refuses bad list options before sending', async () => {
+    const { http, gh } = setup([]);
+    for (const options of [{ limit: 0 }, { limit: 1.5 }, { limit: 5, state: 'merged' }, { limit: 5, sort: 'x' }, { limit: 5, direction: 'up' }, { limit: 5, base: 'a b' }, { limit: 5, base: '-x' }]) {
+      const result = await gh.listPullRequests(REF, options as never);
+      assert.ok(!result.ok);
+      assert.equal(result.error.code, 'INVALID_INPUT');
+    }
+    assert.equal(http.requests.length, 0);
+  });
+
+  it('reads an issue and says whether it is a pull request', async () => {
+    const issue = { id: 3, number: 12, title: 'Crash', body: 'steps', state: 'open', html_url: 'https://github.com/octo/hello-world/issues/12', user, author_association: 'NONE', labels: [{ name: 'bug' }, { name: 'p1' }] };
+    const { http, gh } = setup([jsonResponse(200, issue), jsonResponse(200, { ...issue, body: null, pull_request: { url: 'x' } })]);
+    const plain = await gh.getIssue(REF, 12);
+    assert.ok(plain.ok);
+    assert.deepEqual(plain.value, {
+      number: 12,
+      title: 'Crash',
+      body: 'steps',
+      state: 'open',
+      url: 'https://github.com/octo/hello-world/issues/12',
+      user: { login: 'octocat', type: 'User' },
+      authorAssociation: 'NONE',
+      labels: ['bug', 'p1'],
+      isPullRequest: false,
+    });
+    const pr = await gh.getIssue(REF, 12);
+    assert.ok(pr.ok);
+    assert.equal(pr.value.isPullRequest, true);
+    assert.equal(pr.value.body, null);
+    assert.equal(http.requests[0]?.url, `${API}/repos/octo/hello-world/issues/12`);
+  });
+
+  it('maps a missing issue or file to NOT_FOUND', async () => {
+    const { gh } = setup([jsonResponse(404, { message: 'Not Found' }), jsonResponse(404, { message: 'Not Found' })]);
+    const issue = await gh.getIssue(REF, 99);
+    const file = await gh.getContent(REF, 'missing.md');
+    assert.ok(!issue.ok && !file.ok);
+    assert.equal(issue.error.code, 'NOT_FOUND');
+    assert.equal(file.error.code, 'NOT_FOUND');
+  });
+
+  const fileJson = (text: string, extra: Record<string, unknown> = {}) => {
+    const b64 = Buffer.from(text).toString('base64');
+    // GitHub wraps base64 at 60 characters.
+    const wrapped = b64.replace(/(.{60})/g, '$1\n');
+    return { type: 'file', encoding: 'base64', size: Buffer.byteLength(text), name: 'x', path: 'docs/a b.md', sha: 'abc', content: wrapped, ...extra };
+  };
+
+  it('reads and decodes a file at a ref, encoding each path segment', async () => {
+    const text = 'héllo\n'.repeat(30);
+    const { http, gh } = setup([jsonResponse(200, fileJson(text))]);
+    const result = await gh.getContent(REF, 'docs/a b.md', { gitRef: 'feature/x' });
+    assert.ok(result.ok, result.ok ? '' : result.error.message);
+    assert.equal(result.value.text, text);
+    assert.equal(result.value.size, Buffer.byteLength(text));
+    assert.equal(result.value.bytes.byteLength, result.value.size);
+    assert.equal(result.value.sha, 'abc');
+    assert.equal(http.requests[0]?.url, `${API}/repos/octo/hello-world/contents/docs/a%20b.md?ref=feature%2Fx`);
+  });
+
+  it('returns the path GitHub reports, which is the target when GitHub followed a symlink', async () => {
+    const { gh } = setup([jsonResponse(200, fileJson('real\n', { path: 'config/real.yml' }))]);
+    const result = await gh.getContent(REF, 'link.yml');
+    assert.ok(result.ok);
+    assert.equal(result.value.path, 'config/real.yml');
+    assert.equal(result.value.text, 'real\n');
+  });
+
+  it('refuses a directory, symlink or submodule where a file was expected', async () => {
+    const { gh } = setup([jsonResponse(200, [{ type: 'file', name: 'a' }]), jsonResponse(200, { ...fileJson(''), type: 'symlink' })]);
+    const dir = await gh.getContent(REF, 'docs');
+    assert.ok(!dir.ok);
+    assert.equal(dir.error.code, 'INVALID_INPUT');
+    assert.equal(dir.error.details['type'], 'dir');
+    const link = await gh.getContent(REF, 'link');
+    assert.ok(!link.ok);
+    assert.equal(link.error.details['type'], 'symlink');
+  });
+
+  it('refuses a file over the cap, one GitHub did not inline, and bad base64', async () => {
+    const { gh } = setup([
+      jsonResponse(200, fileJson('12345')),
+      jsonResponse(200, { ...fileJson(''), size: 5_000_000, encoding: 'none', content: '' }),
+      jsonResponse(200, fileJson('abc', { content: '!!notbase64!!' })),
+      jsonResponse(200, fileJson('abc', { size: 4 })),
+    ]);
+    const over = await gh.getContent(REF, 'a', { maxBytes: 4 });
+    assert.ok(!over.ok);
+    assert.equal(over.error.code, 'BUDGET_EXCEEDED');
+    const big = await gh.getContent(REF, 'a', { maxBytes: 10_000_000 });
+    assert.ok(!big.ok);
+    assert.equal(big.error.code, 'BUDGET_EXCEEDED');
+    const bad = await gh.getContent(REF, 'a');
+    assert.ok(!bad.ok);
+    assert.equal(bad.error.code, 'UPSTREAM');
+    const short = await gh.getContent(REF, 'a');
+    assert.ok(!short.ok);
+    assert.equal(short.error.code, 'UPSTREAM');
+    assert.equal(DEFAULT_CONTENT_MAX_BYTES, 1024 * 1024);
+  });
+
+  it('refuses unsafe paths and refs before sending', async () => {
+    const { http, gh } = setup([]);
+    for (const path of ['', '/etc/passwd', '../secret', 'a/../b', 'a/./b', 'a//b', 'a/', 'a\\b', 'a\u0000b', 'x'.repeat(4097)]) {
+      const result = await gh.getContent(REF, path);
+      assert.ok(!result.ok, JSON.stringify(path));
+      assert.equal(result.error.code, 'INVALID_INPUT');
+      assert.equal(result.error.details['field'], 'path');
+    }
+    for (const gitRef of ['', '-x', 'a b', 'a:b']) {
+      const result = await gh.getContent(REF, 'ok.md', { gitRef });
+      assert.ok(!result.ok);
+      assert.equal(result.error.details['field'], 'gitRef');
+    }
+    const cap = await gh.getContent(REF, 'ok.md', { maxBytes: 0 });
+    assert.ok(!cap.ok);
+    assert.equal(http.requests.length, 0);
   });
 });
 

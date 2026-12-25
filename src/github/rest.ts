@@ -43,6 +43,43 @@ const pullRequestFileSchema = object({
   patch: optional(string()),
   previous_filename: optional(string()),
 });
+const pullRequestListItemSchema = object({
+  id: int(),
+  number: int(),
+  title: string(),
+  body: nullable(string()),
+  state: string(),
+  draft: optional(boolean()),
+  html_url: string(),
+  user: actor,
+  author_association: string(),
+  labels: array(object({ name: string() })),
+  merged_at: nullable(string()),
+  created_at: string(),
+  closed_at: nullable(string()),
+  head: object({ ref: string(), sha: string(), repo: nullable(object({ full_name: string() })) }),
+  base: object({ ref: string(), sha: string(), repo: object({ full_name: string() }) }),
+});
+const issueSchema = object({
+  id: int(),
+  number: int(),
+  title: string(),
+  body: optional(nullable(string())),
+  state: string(),
+  html_url: string(),
+  user: actor,
+  author_association: optional(string()),
+  labels: array(object({ name: string() })),
+  pull_request: optional(object({})),
+});
+const contentSchema = object({
+  type: string(),
+  path: string(),
+  sha: string(),
+  size: int(),
+  encoding: optional(string()),
+  content: optional(string()),
+});
 const issueCommentSchema = object({ id: int(), body: optional(string()), html_url: string(), user: actor });
 const reviewSchema = object({ id: int(), state: string(), html_url: string() });
 const labelSchema = object({ name: string() });
@@ -102,6 +139,63 @@ const workflowJobsPageSchema = object({ jobs: array(workflowJobSchema) });
 export type PullRequest = Infer<typeof pullRequestSchema>;
 /** One changed file in a pull request. `patch` is missing for binary or very large diffs. */
 export type PullRequestFile = Infer<typeof pullRequestFileSchema>;
+/** A pull request as the list endpoint returns it, trimmed to the fields products read. Text fields are untrusted. */
+export type PullRequestListItem = Infer<typeof pullRequestListItemSchema>;
+
+/** An issue, or the issue side of a pull request (`isPullRequest`). Title and body are untrusted text. */
+export interface Issue {
+  readonly number: number;
+  readonly title: string;
+  readonly body: string | null;
+  /** `open` or `closed`. */
+  readonly state: string;
+  readonly url: string;
+  readonly user: { readonly login: string; readonly type: string } | null;
+  readonly authorAssociation: string | null;
+  readonly labels: readonly string[];
+  /** True when the number is a pull request: GitHub serves pull requests as issues too. */
+  readonly isPullRequest: boolean;
+}
+
+/** A file read by {@link GitHubRest.getContent}. */
+export interface FileContent {
+  /** The path GitHub reports, `/`-separated: a symlink's target when GitHub followed one. */
+  readonly path: string;
+  /** The blob SHA. */
+  readonly sha: string;
+  /** Size in bytes; equal to `bytes.length`. */
+  readonly size: number;
+  /** The decoded file. */
+  readonly bytes: Uint8Array;
+  /** The file decoded as UTF-8, invalid bytes as U+FFFD. Untrusted text. */
+  readonly text: string;
+}
+
+/** Options for {@link GitHubRest.listPullRequests}. */
+export interface ListPullRequestsOptions {
+  /** Defaults to `open`. */
+  readonly state?: 'open' | 'closed' | 'all';
+  /** Only pull requests into this branch. */
+  readonly base?: string;
+  /** Defaults to `created`. */
+  readonly sort?: 'created' | 'updated' | 'popularity' | 'long-running';
+  /** Defaults to `desc`. */
+  readonly direction?: 'asc' | 'desc';
+  /** Most pull requests to return; pagination stops once this many are read. A positive integer. */
+  readonly limit: number;
+}
+
+/** Options for {@link GitHubRest.getContent}. */
+export interface GetContentOptions {
+  /** Branch, tag or commit SHA to read from. Defaults to the default branch. */
+  readonly gitRef?: string;
+  /** Largest file accepted, in bytes. A positive integer; defaults to {@link DEFAULT_CONTENT_MAX_BYTES}. */
+  readonly maxBytes?: number;
+}
+
+/** Cap on a file read by {@link GitHubRest.getContent} when `maxBytes` is left out: 1 MiB. */
+export const DEFAULT_CONTENT_MAX_BYTES = 1024 * 1024;
+
 /** A comment on an issue or pull request conversation. `user` is null for deleted accounts. */
 export type IssueComment = Infer<typeof issueCommentSchema>;
 /** A submitted or pending pull request review. */
@@ -183,6 +277,20 @@ export interface GitHubRestOptions extends BackoffOptions {
 /** The GitHub REST calls the products need. Every call returns a `Result`. */
 export interface GitHubRest {
   getPullRequest(ref: RepoRef, number: number): Promise<Result<PullRequest, ForgeError>>;
+  /** Pull requests of a repository, following `Link` pagination until `limit` are read. */
+  listPullRequests(ref: RepoRef, options: ListPullRequestsOptions): Promise<Result<PullRequestListItem[], ForgeError>>;
+  /** Reads an issue (or a pull request's issue side); a missing one is `NOT_FOUND`. */
+  getIssue(ref: RepoRef, number: number): Promise<Result<Issue, ForgeError>>;
+  /**
+   * Reads one file. `path` is untrusted: it must be relative, `/`-separated, with no `..`,
+   * `.` or empty segment, backslash or control character (`INVALID_INPUT`). A missing file
+   * is `NOT_FOUND`; a directory, submodule or symlink GitHub answers as such is `INVALID_INPUT`
+   * with `details.type`; a file over `maxBytes` (or one GitHub will not inline) is
+   * `BUDGET_EXCEEDED`. GitHub resolves a symlink to a regular file in the same repository and
+   * returns that file, so the result's `path` can differ from `path`: compare them when a
+   * symlink must not be read.
+   */
+  getContent(ref: RepoRef, path: string, options?: GetContentOptions): Promise<Result<FileContent, ForgeError>>;
   /** All changed files, following `Link` pagination 100 files at a time. */
   listPullRequestFiles(ref: RepoRef, number: number): Promise<Result<PullRequestFile[], ForgeError>>;
   /** All comments on an issue or PR conversation, oldest first, following `Link` pagination. */
@@ -361,10 +469,12 @@ export function createGitHubRest(options: GitHubRestOptions): GitHubRest {
     pageSchema: Schema<P>,
     items: (page: P) => readonly T[],
     query = '',
+    limit = Number.POSITIVE_INFINITY,
   ): Promise<Result<T[], ForgeError>> {
     const all: T[] = [];
-    let url: string | undefined = `${root}${path}?per_page=100${query === '' ? '' : `&${query}`}`;
-    for (let page = 1; url !== undefined; page++) {
+    const perPage = Math.min(100, limit);
+    let url: string | undefined = `${root}${path}?per_page=${perPage}${query === '' ? '' : `&${query}`}`;
+    for (let page = 1; url !== undefined && all.length < limit; page++) {
       if (page > maxPages) {
         return err(new ForgeError('UPSTREAM', `${describeTarget({ method: 'GET', url })}: more than ${maxPages} pages`));
       }
@@ -381,7 +491,7 @@ export function createGitHubRest(options: GitHubRestOptions): GitHubRest {
       }
       url = next;
     }
-    return ok(all);
+    return ok(all.length > limit ? all.slice(0, limit) : all);
   }
 
   /** Sends the first check run request, then each further annotation batch as a PATCH that is not blindly retried. */
@@ -419,6 +529,58 @@ export function createGitHubRest(options: GitHubRestOptions): GitHubRest {
     async getPullRequest(ref, number) {
       const path = repoPath(ref, 'pulls', number);
       return path.ok ? call('GET', path.value, pullRequestSchema) : path;
+    },
+    async listPullRequests(ref, listOptions) {
+      const base = repoBase(ref);
+      if (!base.ok) return base;
+      const query = pullsQuery(listOptions);
+      if (!query.ok) return query;
+      return paginate(`${base.value}/pulls`, array(pullRequestListItemSchema), (page) => page, query.value, listOptions.limit);
+    },
+    async getIssue(ref, number) {
+      const path = repoPath(ref, 'issues', number);
+      if (!path.ok) return path;
+      const issue = await call('GET', path.value, issueSchema);
+      if (!issue.ok) return issue;
+      const v = issue.value;
+      return ok({
+        number: v.number,
+        title: v.title,
+        body: v.body ?? null,
+        state: v.state,
+        url: v.html_url,
+        user: v.user,
+        authorAssociation: v.author_association ?? null,
+        labels: v.labels.map((label) => label.name),
+        isPullRequest: v.pull_request !== undefined,
+      });
+    },
+    async getContent(ref, filePath, contentOptions = {}) {
+      const base = repoBase(ref);
+      if (!base.ok) return base;
+      const maxBytes = contentOptions.maxBytes ?? DEFAULT_CONTENT_MAX_BYTES;
+      if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) return invalid('maxBytes', 'maxBytes must be a positive integer');
+      const encoded = contentPath(filePath);
+      if (!encoded.ok) return encoded;
+      const query = new URLSearchParams();
+      if (contentOptions.gitRef !== undefined) {
+        if (!isRefName(contentOptions.gitRef)) return invalid('gitRef', 'gitRef must be a branch, tag, ref name or commit SHA');
+        query.set('ref', contentOptions.gitRef);
+      }
+      const url = `${base.value}/contents/${encoded.value}${query.size === 0 ? '' : `?${query.toString()}`}`;
+      const where = describeTarget({ method: 'GET', url: root + url });
+      const response = await send('GET', root + url);
+      if (!response.ok) return response;
+      let json: unknown;
+      try {
+        json = JSON.parse(response.value.body);
+      } catch (cause) {
+        return err(new ForgeError('UPSTREAM', `${where}: response is not JSON`, { cause }));
+      }
+      if (Array.isArray(json)) return err(new ForgeError('INVALID_INPUT', `${where}: the path is a directory, not a file`, { details: { type: 'dir' } }));
+      const parsed = parse(contentSchema, json, { maxIssues: 5 });
+      if (!parsed.ok) return err(new ForgeError('UPSTREAM', `${where}: unexpected response shape`, { details: { issues: parsed.error } }));
+      return decodeContent(parsed.value, maxBytes, where);
     },
     async listPullRequestFiles(ref, number) {
       const path = repoPath(ref, 'pulls', number);
@@ -503,6 +665,66 @@ export function createGitHubRest(options: GitHubRestOptions): GitHubRest {
       return fetchSigned(options.http, target.value, maxBytes, options.userAgent ?? 'forge-core');
     },
   };
+}
+
+const PULL_STATES = new Set(['open', 'closed', 'all']);
+const PULL_SORTS = new Set(['created', 'updated', 'popularity', 'long-running']);
+const DIRECTIONS = new Set(['asc', 'desc']);
+const BASE64 = /^[A-Za-z0-9+/=\r\n]*$/;
+// Control characters (C0, DEL, C1).
+const CONTROL_CHAR = /[\u0000-\u001f\u007f-\u009f]/;
+const MAX_CONTENT_PATH = 4096;
+
+function isRefName(gitRef: unknown): gitRef is string {
+  return typeof gitRef === 'string' && gitRef !== '' && gitRef.length <= 1024 && !gitRef.startsWith('-') && !BAD_REF.test(gitRef);
+}
+
+function pullsQuery(options: ListPullRequestsOptions): Result<string, ForgeError> {
+  if (typeof options !== 'object' || options === null) return invalid('options', 'options must be an object with a limit');
+  const { state = 'open', base, sort = 'created', direction = 'desc', limit } = options;
+  if (!Number.isSafeInteger(limit) || limit < 1) return invalid('limit', 'limit must be a positive integer');
+  if (!PULL_STATES.has(state)) return invalid('state', 'state must be open, closed or all');
+  if (!PULL_SORTS.has(sort)) return invalid('sort', 'sort must be created, updated, popularity or long-running');
+  if (!DIRECTIONS.has(direction)) return invalid('direction', 'direction must be asc or desc');
+  const query = new URLSearchParams({ state, sort, direction });
+  if (base !== undefined) {
+    if (!isRefName(base)) return invalid('base', 'base must be a branch name');
+    query.set('base', base);
+  }
+  return ok(query.toString());
+}
+
+/** Checks an untrusted repository path and percent-encodes each segment. */
+function contentPath(filePath: unknown): Result<string, ForgeError> {
+  const bad = (message: string) => invalid('path', message);
+  if (typeof filePath !== 'string' || filePath === '') return bad('path must be a non-empty string');
+  if (filePath.length > MAX_CONTENT_PATH) return bad(`path is longer than ${MAX_CONTENT_PATH} characters`);
+  if (filePath.startsWith('/')) return bad('path must be relative, without a leading /');
+  if (filePath.includes('\\') || CONTROL_CHAR.test(filePath)) return bad('path must not contain a backslash or control character');
+  const segments = filePath.split('/');
+  if (segments.some((segment) => segment === '' || segment === '.' || segment === '..')) {
+    return bad('path must not contain "..", "." or empty segments');
+  }
+  return ok(segments.map((segment) => encodeURIComponent(segment)).join('/'));
+}
+
+function decodeContent(entry: Infer<typeof contentSchema>, maxBytes: number, where: string): Result<FileContent, ForgeError> {
+  if (entry.type !== 'file') {
+    return err(new ForgeError('INVALID_INPUT', `${where}: the path is a ${entry.type === 'dir' ? 'directory' : entry.type}, not a file`, { details: { type: entry.type } }));
+  }
+  if (entry.size > maxBytes) {
+    return err(new ForgeError('BUDGET_EXCEEDED', `${where}: file is ${entry.size} bytes, over the ${maxBytes} byte cap`, { details: { limit: 'maxBytes', size: entry.size, max: maxBytes } }));
+  }
+  // GitHub inlines files up to 1 MB; larger ones come with encoding "none" and no content.
+  if (entry.encoding !== 'base64' || entry.content === undefined) {
+    return err(new ForgeError('BUDGET_EXCEEDED', `${where}: GitHub did not inline the file (encoding ${String(entry.encoding).slice(0, 20)})`, { details: { limit: 'inline', size: entry.size } }));
+  }
+  if (!BASE64.test(entry.content)) return err(new ForgeError('UPSTREAM', `${where}: file content is not base64`));
+  const bytes = new Uint8Array(Buffer.from(entry.content, 'base64'));
+  if (bytes.byteLength !== entry.size) {
+    return err(new ForgeError('UPSTREAM', `${where}: decoded ${bytes.byteLength} bytes, GitHub said ${entry.size}`));
+  }
+  return ok({ path: entry.path, sha: entry.sha, size: entry.size, bytes, text: new TextDecoder().decode(bytes) });
 }
 
 /** Checks the `location` of an artifact redirect: an absolute `https` URL without credentials. */
