@@ -14,6 +14,8 @@ forge-core is not on npm yet. Products depend on a Git tag; npm runs the `prepar
 npm install github:GaganBhayana/forge-core#v0.3.0
 ```
 
+The package is at 0.4.0 (see [CHANGELOG.md](CHANGELOG.md)); install `#v0.4.0` once that tag exists.
+
 ## Entry points
 
 | Import | What it holds |
@@ -165,6 +167,46 @@ export async function runNodeVersion(cwd: string): Promise<Result<string, ForgeE
 `RunOptions.collect: { dir, maxFiles, maxBytes }` brings back files the command wrote. After the run ends (also after a timeout), the local and Docker runners read the regular files under `cwd/<dir>` into `artifacts: { path, bytes }[]`, in a fixed order, up to `maxFiles` files and `maxBytes` bytes. Symlinks are never followed, FIFOs and devices are skipped, and a collect directory that resolves anywhere but `cwd/<dir>` (for example one the command replaced with a symlink to `..`) is skipped whole; `artifactReport` lists what was skipped and which cap, if any, stopped collection. In a Docker run the command can write there only with `policy.writable`. Paths and contents are untrusted.
 
 `withRunLimits(runner, { maxRuns, maxTotalMs, maxOutputBytes })` wraps any runner with caps for one job, such as one fix attempt or one repro. A run past a cap is refused with `BUDGET_EXCEEDED` before the command starts, and each run's `timeoutMs` is cut to the time left. Time is the sum of run durations, not time since the job began, and a run in flight holds its timeout, so concurrent runs cannot pass `maxTotalMs` together. Output bytes (truncated output included) are known only when a run ends, so that cap refuses later runs. `usage()` returns the runs, time and output bytes spent, to report next to model spend.
+
+### Choosing a runner
+
+The local and Docker runners implement `Runner` (a command and its arguments, no shell, a timeout, capped output); the Actions runner dispatches a workflow run instead. Pick by whose code runs and where it may run.
+
+| Runner | Use it for | What it isolates | What it does not |
+| --- | --- | --- | --- |
+| `createLocalRunner` | Trusted tooling on the host: `git`, your own scripts, a linter you installed | An empty environment (only `inheritEnv` names and the run's `env`), stdin from `/dev/null`, capped stdout and stderr, and a timeout that kills the command's process group | Files, network and other processes: the command runs as your service's user with its file access and network. A process that leaves the group (`setsid`, a daemon) survives the timeout. It refuses `network: 'none'` rather than pretend |
+| `createDockerRunner` | Untrusted code (a PR head, a repro command, an upgrade fix) on a service you host | Each run is a fresh container: no network unless the policy allows it, read-only root with a capped `/tmp`, all capabilities dropped, `no-new-privileges`, process, memory and CPU caps, a non-root user, `cwd` mounted read-only at `/work` unless `policy.writable`; the container is killed at the timeout | The kernel is shared with the host, so a kernel or Docker bug can break out; the image is what you trust it to be (pin it by digest); with `policy.writable` the command can change files under `cwd` on the host; whoever can reach the Docker daemon controls the host |
+| `createActionsDispatchRunner` | Running something in the repository's own CI, such as a repro on a PR's base and head commits | A fresh GitHub-hosted machine per job, with none of your service's keys; the workflow comes from a `ref` you control, not from the commit under test; in the documented workflow, inputs reach the shell through `env:` only | The command has network access, can read what the job can (its read-only `GITHUB_TOKEN`, the checkout) and can write the Actions cache of `ref`; a run past `timeoutMs` is reported as `TIMEOUT` but not cancelled. See [docs/actions-runner.md](docs/actions-runner.md#trust-model) |
+
+Wrap the local or Docker runner in `withRunLimits` to give one job a budget. This example reruns a test suite in locked-down containers until it passes, within 3 runs and 10 minutes of run time; its test passes a fake runner as `local`, so no Docker is needed:
+
+```ts
+// examples/sandbox-limits.ts
+import { err, ok, type ForgeError, type Result } from 'forge-core';
+import { createDockerRunner, withRunLimits, type Runner, type RunUsage } from 'forge-core/sandbox';
+
+/** Where the PR head is checked out, the image to run it in and, in tests, the runner that starts the `docker` CLI. */
+export interface RetryTestsOptions {
+  readonly cwd: string;
+  readonly image: string;
+  readonly local?: Runner;
+}
+
+/**
+ * Runs `npm test` in fresh, network-less containers until it passes, within one job's
+ * budget: at most 3 runs and 10 minutes of run time. Returns whether a run passed and
+ * what the job spent, to report next to model spend.
+ */
+export async function retryTests(options: RetryTestsOptions): Promise<Result<{ passed: boolean; usage: RunUsage }, ForgeError>> {
+  const docker = createDockerRunner({ image: options.image, ...(options.local === undefined ? {} : { local: options.local }) });
+  const job = withRunLimits(docker, { maxRuns: 3, maxTotalMs: 10 * 60_000 });
+  for (;;) {
+    const run = await job.run('npm', ['test'], { cwd: options.cwd, timeoutMs: 5 * 60_000 });
+    if (!run.ok) return run.error.code === 'BUDGET_EXCEEDED' ? ok({ passed: false, usage: job.usage() }) : err(run.error);
+    if (run.value.exitCode === 0 && !run.value.timedOut) return ok({ passed: true, usage: job.usage() });
+  }
+}
+```
 
 Run webhook handlers on a queue with retries and a dead-letter list:
 

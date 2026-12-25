@@ -8,12 +8,14 @@ import { ForgeError, createLogger, err } from 'forge-core';
 import { signBody } from 'forge-core/github';
 import { FakeHttpClient, jsonResponse } from 'forge-core/http';
 import { FakeLlmProvider } from 'forge-core/llm';
+import type { RunOptions, RunOutput, Runner } from 'forge-core/sandbox';
 import { readSettings } from './config.ts';
 import { renderExampleReport } from './evidence.ts';
 import { summarise } from './llm.ts';
 import { providerFromYaml } from './provider.ts';
 import { createQueuedApp } from './queue.ts';
 import { runNodeVersion } from './sandbox.ts';
+import { retryTests } from './sandbox-limits.ts';
 import { handleDelivery } from './webhook.ts';
 
 const root = new URL('../', import.meta.url);
@@ -86,6 +88,59 @@ test('sandbox example reports a missing working directory as an error', async ()
   const run = await runNodeVersion('/nonexistent/forge-core-example');
   assert.equal(run.ok, false);
   assert.equal(!run.ok && run.error.code, 'NOT_FOUND');
+});
+
+/** Stands in for the `docker` CLI: records each call and exits with the next code. */
+function fakeDocker(exitCodes: number[]): Runner & { calls: { command: string; args: readonly string[]; options: RunOptions }[] } {
+  const calls: { command: string; args: readonly string[]; options: RunOptions }[] = [];
+  return {
+    calls,
+    async run(command, args, options) {
+      calls.push({ command, args, options });
+      const output: RunOutput = {
+        exitCode: exitCodes[calls.length - 1] ?? 0, signal: null, stdout: '', stderr: '',
+        stdoutBytes: 0, stderrBytes: 0, truncated: false, timedOut: false, durationMs: 1_000,
+      };
+      return { ok: true, value: output };
+    },
+  };
+}
+
+const IMAGE = `node@sha256:${'a'.repeat(64)}`;
+
+test('sandbox-limits example reruns the tests in locked-down containers until they pass', async () => {
+  const local = fakeDocker([1, 0]);
+  const result = await retryTests({ cwd: '/srv/checkout', image: IMAGE, local });
+  assert.ok(result.ok);
+  assert.equal(result.value.passed, true);
+  assert.equal(result.value.usage.runs, 2);
+  assert.equal(local.calls.length, 2);
+  for (const call of local.calls) {
+    assert.equal(call.command, 'docker');
+    assert.ok(call.args.includes('--network=none'));
+    assert.ok(call.args.includes(IMAGE));
+    assert.ok(call.args.includes('--entrypoint=npm'));
+    assert.equal(call.args.at(-1), 'test');
+    assert.ok((call.options.timeoutMs ?? 0) <= 5 * 60_000);
+  }
+});
+
+test('sandbox-limits example stops at the run cap of the job', async () => {
+  const local = fakeDocker([1, 1, 1, 1]);
+  const result = await retryTests({ cwd: '/srv/checkout', image: IMAGE, local });
+  assert.ok(result.ok);
+  assert.equal(result.value.passed, false);
+  assert.equal(result.value.usage.runs, 3);
+  assert.equal(result.value.usage.refused, 1);
+  assert.equal(local.calls.length, 3);
+});
+
+test('sandbox-limits example passes a refused image through as an error', async () => {
+  const local = fakeDocker([]);
+  const result = await retryTests({ cwd: '/srv/checkout', image: 'node:22', local });
+  assert.equal(result.ok, false);
+  assert.equal(!result.ok && result.error.code, 'INVALID_INPUT');
+  assert.equal(local.calls.length, 0);
 });
 
 test('queue example runs a signed delivery once on the queue and closes cleanly', async (t) => {
