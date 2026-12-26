@@ -12,6 +12,17 @@ test('VERSION matches package.json', async () => {
   assert.equal(VERSION, pkg.version);
 });
 
+test('CHANGELOG has a dated section for VERSION and a link for every version heading', async () => {
+  const changelog = await readFile(new URL('../CHANGELOG.md', import.meta.url), 'utf8');
+  const headings = [...changelog.matchAll(/^## \[(\d+\.\d+\.\d+)\] - \d{4}-\d{2}-\d{2}$/gm)].map((match) => match[1]);
+  assert.equal(headings[0], VERSION, 'the newest dated section is the package version');
+  const repo = 'https://github.com/GaganBhayana/forge-core';
+  assert.ok(changelog.includes(`\n[Unreleased]: ${repo}/compare/v${VERSION}...HEAD\n`), '[Unreleased] compares from the newest version');
+  for (const version of headings) {
+    assert.ok(changelog.includes(`\n[${version}]: ${repo}/releases/tag/v${version}\n`), `[${version}] has a link definition`);
+  }
+});
+
 test('exposes the utilities at the root and as the util namespace', async () => {
   const forge = await import('./index.ts');
   assert.equal(typeof forge.ok, 'function');
