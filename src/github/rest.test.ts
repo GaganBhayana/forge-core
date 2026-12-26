@@ -214,6 +214,67 @@ describe('createGitHubRest requests', () => {
     assert.equal(http.requests.length, 1);
   });
 
+  it('removes a label, encoding the name as one path segment', async () => {
+    const names = ['bug', 'area/ci', 'what?', 'p#1', 'a b', '...', '\u{1F41B}'];
+    const { http, gh } = setup(names.map(() => jsonResponse(200, [])));
+    for (const name of names) assert.deepEqual(await gh.removeLabel(REF, 7, name), { ok: true, value: { removed: true } });
+    assert.deepEqual(
+      http.requests.map((r) => [r.method, r.url.slice(`${API}/repos/octo/hello-world/issues/7/labels/`.length)]),
+      [['DELETE', 'bug'], ['DELETE', 'area%2Fci'], ['DELETE', 'what%3F'], ['DELETE', 'p%231'], ['DELETE', 'a%20b'], ['DELETE', '...'], ['DELETE', '%F0%9F%90%9B']],
+    );
+  });
+
+  it('treats a label that is not on the issue as removed: false, but a missing issue as NOT_FOUND', async () => {
+    const { gh } = setup([jsonResponse(404, { message: 'Label does not exist' }), jsonResponse(404, { message: 'Not Found' })]);
+    assert.deepEqual(await gh.removeLabel(REF, 7, 'gone'), { ok: true, value: { removed: false } });
+    const missing = await gh.removeLabel(REF, 7, 'bug');
+    assert.ok(!missing.ok);
+    assert.equal(missing.error.code, 'NOT_FOUND');
+  });
+
+  it('refuses ., .., empty and blank label names without a request', async () => {
+    const { http, gh } = setup([]);
+    // A lone surrogate would make encodeURIComponent throw.
+    for (const name of ['.', '..', '', '  ', '\uD800bug', 'bug\uDC00', 7 as unknown as string]) {
+      const result = await gh.removeLabel(REF, 7, name);
+      assert.ok(!result.ok);
+      assert.equal(result.error.code, 'INVALID_INPUT');
+      assert.equal(result.error.details['field'], 'name');
+    }
+    assert.equal(http.requests.length, 0);
+  });
+
+  it('creates an issue with labels and returns it trimmed', async () => {
+    const created = {
+      id: 5, number: 12, title: 'Flaky: test a', body: 'seen 3 times', state: 'open',
+      html_url: 'https://github.com/octo/hello-world/issues/12', user, labels: [{ name: 'flaky' }],
+    };
+    const { http, gh } = setup([jsonResponse(201, created)]);
+    const result = await gh.createIssue(REF, { title: 'Flaky: test a', body: 'seen 3 times', labels: ['flaky'] });
+    assert.ok(result.ok);
+    assert.equal(result.value.number, 12);
+    assert.deepEqual(result.value.labels, ['flaky']);
+    assert.equal(result.value.isPullRequest, false);
+    assert.equal(http.requests[0]?.method, 'POST');
+    assert.equal(http.requests[0]?.url, `${API}/repos/octo/hello-world/issues`);
+    assert.deepEqual(JSON.parse(http.requests[0]?.body ?? ''), { title: 'Flaky: test a', body: 'seen 3 times', labels: ['flaky'] });
+  });
+
+  it('refuses a blank title, a non-string body and blank labels without a request', async () => {
+    const { http, gh } = setup([]);
+    const cases = [
+      [{ title: ' ', body: '' }, 'title'],
+      [{ title: 't', body: undefined as unknown as string }, 'body'],
+      [{ title: 't', body: '', labels: [''] }, 'labels'],
+    ] as const;
+    for (const [input, field] of cases) {
+      const result = await gh.createIssue(REF, input);
+      assert.ok(!result.ok);
+      assert.equal(result.error.details['field'], field);
+    }
+    assert.equal(http.requests.length, 0);
+  });
+
   it('rejects unsafe owner, repo and id values without a request', async () => {
     const { http, gh } = setup([]);
     const cases: [typeof REF, number][] = [
@@ -348,6 +409,25 @@ describe('createGitHubRest failures and retries', () => {
     assert.ok(!result.ok);
     assert.equal(result.error.code, 'UPSTREAM');
     assert.equal(post.http.requests.length, 1);
+  });
+
+  it('retries a label DELETE after a 5xx and reports a label gone by then as removed: false', async () => {
+    const { http, gh } = setup([jsonResponse(502, {}), jsonResponse(404, { message: 'Label does not exist' })]);
+    assert.deepEqual(await gh.removeLabel(REF, 7, 'bug'), { ok: true, value: { removed: false } });
+    assert.equal(http.requests.length, 2);
+  });
+
+  it('never re-creates an issue after a 5xx or timeout, but retries a rate limit', async () => {
+    for (const failure of [jsonResponse(502, {}), new ForgeError('TIMEOUT', 'slow')]) {
+      const { http, gh } = setup([failure]);
+      const result = await gh.createIssue(REF, { title: 't', body: 'b' });
+      assert.ok(!result.ok);
+      assert.equal(http.requests.length, 1);
+    }
+    const created = { id: 1, number: 2, title: 't', body: 'b', state: 'open', html_url: 'https://github.com/octo/hello-world/issues/2', user, labels: [] };
+    const limited = setup([jsonResponse(429, { message: 'slow down' }, { 'retry-after': '1' }), jsonResponse(201, created)]);
+    assert.ok((await limited.gh.createIssue(REF, { title: 't', body: 'b' })).ok);
+    assert.equal(limited.http.requests.length, 2);
   });
 
   it('retries a rate-limited POST, which GitHub rejected before acting', async () => {
@@ -770,7 +850,7 @@ describe('createGitHubRest pull request lists, issues and file contents', () => 
 
   it('refuses unsafe paths and refs before sending', async () => {
     const { http, gh } = setup([]);
-    for (const path of ['', '/etc/passwd', '../secret', 'a/../b', 'a/./b', 'a//b', 'a/', 'a\\b', 'a\u0000b', 'x'.repeat(4097)]) {
+    for (const path of ['', '/etc/passwd', '../secret', 'a/../b', 'a/./b', 'a//b', 'a/', 'a\\b', 'a\u0000b', 'a/\uD800b', 'x'.repeat(4097)]) {
       const result = await gh.getContent(REF, path);
       assert.ok(!result.ok, JSON.stringify(path));
       assert.equal(result.error.code, 'INVALID_INPUT');

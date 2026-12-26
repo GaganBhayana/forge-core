@@ -185,6 +185,23 @@ export interface ListPullRequestsOptions {
   readonly limit: number;
 }
 
+/** Input for {@link GitHubRest.createIssue}. Text is sent as given. */
+export interface CreateIssueInput {
+  readonly title: string;
+  readonly body: string;
+  /** Label names to set on the new issue. */
+  readonly labels?: readonly string[];
+}
+
+/**
+ * What {@link GitHubRest.removeLabel} did: `removed` is false when GitHub said the label was not
+ * on the issue. It is a hint: a DELETE retried after a 5xx can report false for a label the
+ * first attempt did remove.
+ */
+export interface RemoveLabelResult {
+  readonly removed: boolean;
+}
+
 /** Options for {@link GitHubRest.getContent}. */
 export interface GetContentOptions {
   /** Branch, tag or commit SHA to read from. Defaults to the default branch. */
@@ -302,6 +319,19 @@ export interface GitHubRest {
   createReview(ref: RepoRef, number: number, input: CreateReviewInput): Promise<Result<PullRequestReview, ForgeError>>;
   /** Adds labels to an issue or PR and returns every label it now has. */
   addLabels(ref: RepoRef, issueNumber: number, labels: readonly string[]): Promise<Result<string[], ForgeError>>;
+  /**
+   * Removes one label from an issue or PR. The name is percent-encoded as one path segment;
+   * an empty, blank, `.` or `..` name is `INVALID_INPUT`, so a name can never turn the call
+   * into a request on the labels collection. A label that is not on the issue is a success
+   * with `removed: false`; a missing issue is still `NOT_FOUND`.
+   */
+  removeLabel(ref: RepoRef, issueNumber: number, name: string): Promise<Result<RemoveLabelResult, ForgeError>>;
+  /**
+   * Creates an issue. Like other `POST`s it is retried only after `RATE_LIMITED`, never after
+   * a 5xx or timeout, since the issue may already exist. A blank title or a non-string body
+   * is `INVALID_INPUT`.
+   */
+  createIssue(ref: RepoRef, input: CreateIssueInput): Promise<Result<Issue, ForgeError>>;
   /**
    * Creates a check run. Annotations beyond the first 50 are added by follow-up
    * updates, 50 at a time. If one of those fails, the error's `details` hold
@@ -541,19 +571,7 @@ export function createGitHubRest(options: GitHubRestOptions): GitHubRest {
       const path = repoPath(ref, 'issues', number);
       if (!path.ok) return path;
       const issue = await call('GET', path.value, issueSchema);
-      if (!issue.ok) return issue;
-      const v = issue.value;
-      return ok({
-        number: v.number,
-        title: v.title,
-        body: v.body ?? null,
-        state: v.state,
-        url: v.html_url,
-        user: v.user,
-        authorAssociation: v.author_association ?? null,
-        labels: v.labels.map((label) => label.name),
-        isPullRequest: v.pull_request !== undefined,
-      });
+      return issue.ok ? ok(toIssue(issue.value)) : issue;
     },
     async getContent(ref, filePath, contentOptions = {}) {
       const base = repoBase(ref);
@@ -619,6 +637,37 @@ export function createGitHubRest(options: GitHubRestOptions): GitHubRest {
       const added = await call('POST', `${path.value}/labels`, array(labelSchema), { labels });
       return added.ok ? ok(added.value.map((label) => label.name)) : added;
     },
+    async removeLabel(ref, issueNumber, name) {
+      const path = repoPath(ref, 'issues', issueNumber);
+      if (!path.ok) return path;
+      if (typeof name !== 'string' || name.trim() === '' || name === '.' || name === '..' || LONE_SURROGATE.test(name)) {
+        return invalid('name', 'label name must be a non-blank, well-formed string other than "." and ".."');
+      }
+      const removed = await send('DELETE', `${root}${path.value}/labels/${encodeURIComponent(name)}`);
+      if (removed.ok) return ok({ removed: true });
+      // GitHub answers 404 "Label does not exist" when the label is not on the issue.
+      const githubMessage = removed.error.details['githubMessage'];
+      if (removed.error.code === 'NOT_FOUND' && typeof githubMessage === 'string' && /^label does not exist/i.test(githubMessage)) {
+        return ok({ removed: false });
+      }
+      return removed;
+    },
+    async createIssue(ref, input) {
+      const base = repoBase(ref);
+      if (!base.ok) return base;
+      if (typeof input.title !== 'string' || input.title.trim() === '') return invalid('title', 'title must be a non-blank string');
+      if (typeof input.body !== 'string') return invalid('body', 'body must be a string');
+      const labels = input.labels;
+      if (labels !== undefined && (!Array.isArray(labels) || labels.some((label) => typeof label !== 'string' || label.trim() === ''))) {
+        return invalid('labels', 'labels must be a list of non-blank names');
+      }
+      const created = await call('POST', `${base.value}/issues`, issueSchema, {
+        title: input.title,
+        body: input.body,
+        ...(labels === undefined ? {} : { labels: [...labels] }),
+      });
+      return created.ok ? ok(toIssue(created.value)) : created;
+    },
     createCheckRun: (ref, input) => writeCheckRun(ref, undefined, input),
     updateCheckRun: (ref, checkRunId, input) => writeCheckRun(ref, checkRunId, input),
     async dispatchWorkflow(ref, workflow, gitRef, inputs = {}) {
@@ -673,6 +722,8 @@ const DIRECTIONS = new Set(['asc', 'desc']);
 const BASE64 = /^[A-Za-z0-9+/=\r\n]*$/;
 // Control characters (C0, DEL, C1).
 const CONTROL_CHAR = /[\u0000-\u001f\u007f-\u009f]/;
+/** An unpaired UTF-16 surrogate, which `encodeURIComponent` throws on. */
+const LONE_SURROGATE = /\p{Surrogate}/u;
 const MAX_CONTENT_PATH = 4096;
 
 function isRefName(gitRef: unknown): gitRef is string {
@@ -701,6 +752,7 @@ function contentPath(filePath: unknown): Result<string, ForgeError> {
   if (filePath.length > MAX_CONTENT_PATH) return bad(`path is longer than ${MAX_CONTENT_PATH} characters`);
   if (filePath.startsWith('/')) return bad('path must be relative, without a leading /');
   if (filePath.includes('\\') || CONTROL_CHAR.test(filePath)) return bad('path must not contain a backslash or control character');
+  if (LONE_SURROGATE.test(filePath)) return bad('path must not contain an unpaired surrogate');
   const segments = filePath.split('/');
   if (segments.some((segment) => segment === '' || segment === '.' || segment === '..')) {
     return bad('path must not contain "..", "." or empty segments');
@@ -817,6 +869,20 @@ function runsQuery(options: ListWorkflowRunsOptions): Result<string, ForgeError>
 function annotationCount(body: Record<string, unknown>): number {
   const annotations = (body['output'] as { annotations?: unknown[] } | undefined)?.annotations;
   return annotations?.length ?? 0;
+}
+
+function toIssue(v: Infer<typeof issueSchema>): Issue {
+  return {
+    number: v.number,
+    title: v.title,
+    body: v.body ?? null,
+    state: v.state,
+    url: v.html_url,
+    user: v.user,
+    authorAssociation: v.author_association ?? null,
+    labels: v.labels.map((label) => label.name),
+    isPullRequest: v.pull_request !== undefined,
+  };
 }
 
 function repoBase(ref: RepoRef): Result<string, ForgeError> {
