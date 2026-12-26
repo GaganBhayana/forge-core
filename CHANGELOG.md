@@ -6,7 +6,7 @@ All notable changes to forge-core are listed here. The format follows [Keep a Ch
 
 ## [0.4.0] - 2026-12-26
 
-The M4 sandboxes (FC-027 to FC-034): a Docker runner built on a locked-down `docker run` policy, run limits for one job, a runner that dispatches the repository's own Actions workflow, a safe in-memory zip reader and artifacts from all three runners. It also ships the first M5 GitHub calls (FC-035: `listPullRequests`, `getIssue`, `getContent`). The README's new "Choosing a runner" section says what each runner isolates and what it does not, with `examples/sandbox-limits.ts` composing `withRunLimits` with the Docker runner.
+The M4 sandboxes (FC-027 to FC-034): a Docker runner built on a locked-down `docker run` policy, run limits for one job, a runner that dispatches the repository's own Actions workflow, a safe in-memory zip reader and artifacts from all three runners. It also ships the first M5 GitHub calls (FC-035: `listPullRequests`, `getIssue`, `getContent`; FC-036: `removeLabel`, `createIssue`). The README's new "Choosing a runner" section says what each runner isolates and what it does not, with `examples/sandbox-limits.ts` composing `withRunLimits` with the Docker runner.
 
 ### Changed
 
@@ -76,7 +76,8 @@ First release: the M1 foundations shared by proof, bumpfix, flakehound, tooltrus
 - Package entry points `forge-core`, `forge-core/util`, `/schema`, `/evidence`, `/github`, `/http`, `/llm` and `/sandbox`, built to `dist/` with type declarations by `npm run build` (run on `prepare`).
 - Runnable README examples in `examples/`, checked by a test.
 
-[Unreleased]: https://github.com/GaganBhayana/forge-core/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/GaganBhayana/forge-core/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/GaganBhayana/forge-core/releases/tag/v0.4.0
 [0.3.0]: https://github.com/GaganBhayana/forge-core/releases/tag/v0.3.0
 [0.2.0]: https://github.com/GaganBhayana/forge-core/releases/tag/v0.2.0
 [0.1.0]: https://github.com/GaganBhayana/forge-core/releases/tag/v0.1.0
