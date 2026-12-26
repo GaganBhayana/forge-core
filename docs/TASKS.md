@@ -251,7 +251,7 @@ Untrusted code (PR heads, repro commands, upgrade fixes) runs here. Every runner
 - Acceptance: an Actions artifact downloaded through the fake HTTP client without the `authorization` header on the redirect, a redirect to a non-https URL refused, an expired artifact, caps, and a zip that `readZip` refuses.
 
 ### FC-034 Sandbox docs and v0.4.0 notes
-- Status: review (PR #44)
+- Status: done (PR #44)
 - Size: S
 - Depends on: FC-028, FC-029, FC-031, FC-033, FC-033b
 - Goal: README section on choosing a runner (local for trusted tooling, Docker for untrusted code on a self-hosted service, Actions dispatch when the repository's own CI should run it), what each one isolates and what it does not, and an example that composes `withRunLimits` with the Docker runner; CHANGELOG entries for M4 and the version bump for v0.4.0.
