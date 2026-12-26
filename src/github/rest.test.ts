@@ -215,12 +215,12 @@ describe('createGitHubRest requests', () => {
   });
 
   it('removes a label, encoding the name as one path segment', async () => {
-    const names = ['bug', 'area/ci', 'what?', 'p#1', 'a b', '...'];
+    const names = ['bug', 'area/ci', 'what?', 'p#1', 'a b', '...', '\u{1F41B}'];
     const { http, gh } = setup(names.map(() => jsonResponse(200, [])));
     for (const name of names) assert.deepEqual(await gh.removeLabel(REF, 7, name), { ok: true, value: { removed: true } });
     assert.deepEqual(
       http.requests.map((r) => [r.method, r.url.slice(`${API}/repos/octo/hello-world/issues/7/labels/`.length)]),
-      [['DELETE', 'bug'], ['DELETE', 'area%2Fci'], ['DELETE', 'what%3F'], ['DELETE', 'p%231'], ['DELETE', 'a%20b'], ['DELETE', '...']],
+      [['DELETE', 'bug'], ['DELETE', 'area%2Fci'], ['DELETE', 'what%3F'], ['DELETE', 'p%231'], ['DELETE', 'a%20b'], ['DELETE', '...'], ['DELETE', '%F0%9F%90%9B']],
     );
   });
 
@@ -234,7 +234,8 @@ describe('createGitHubRest requests', () => {
 
   it('refuses ., .., empty and blank label names without a request', async () => {
     const { http, gh } = setup([]);
-    for (const name of ['.', '..', '', '  ', 7 as unknown as string]) {
+    // A lone surrogate would make encodeURIComponent throw.
+    for (const name of ['.', '..', '', '  ', '\uD800bug', 'bug\uDC00', 7 as unknown as string]) {
       const result = await gh.removeLabel(REF, 7, name);
       assert.ok(!result.ok);
       assert.equal(result.error.code, 'INVALID_INPUT');
@@ -408,6 +409,12 @@ describe('createGitHubRest failures and retries', () => {
     assert.ok(!result.ok);
     assert.equal(result.error.code, 'UPSTREAM');
     assert.equal(post.http.requests.length, 1);
+  });
+
+  it('retries a label DELETE after a 5xx and reports a label gone by then as removed: false', async () => {
+    const { http, gh } = setup([jsonResponse(502, {}), jsonResponse(404, { message: 'Label does not exist' })]);
+    assert.deepEqual(await gh.removeLabel(REF, 7, 'bug'), { ok: true, value: { removed: false } });
+    assert.equal(http.requests.length, 2);
   });
 
   it('never re-creates an issue after a 5xx or timeout, but retries a rate limit', async () => {
@@ -843,7 +850,7 @@ describe('createGitHubRest pull request lists, issues and file contents', () => 
 
   it('refuses unsafe paths and refs before sending', async () => {
     const { http, gh } = setup([]);
-    for (const path of ['', '/etc/passwd', '../secret', 'a/../b', 'a/./b', 'a//b', 'a/', 'a\\b', 'a\u0000b', 'x'.repeat(4097)]) {
+    for (const path of ['', '/etc/passwd', '../secret', 'a/../b', 'a/./b', 'a//b', 'a/', 'a\\b', 'a\u0000b', 'a/\uD800b', 'x'.repeat(4097)]) {
       const result = await gh.getContent(REF, path);
       assert.ok(!result.ok, JSON.stringify(path));
       assert.equal(result.error.code, 'INVALID_INPUT');

@@ -185,7 +185,6 @@ export interface ListPullRequestsOptions {
   readonly limit: number;
 }
 
-/** Options for {@link GitHubRest.getContent}. */
 /** Input for {@link GitHubRest.createIssue}. Text is sent as given. */
 export interface CreateIssueInput {
   readonly title: string;
@@ -194,11 +193,16 @@ export interface CreateIssueInput {
   readonly labels?: readonly string[];
 }
 
-/** What {@link GitHubRest.removeLabel} did: `removed` is false when the label was not on the issue. */
+/**
+ * What {@link GitHubRest.removeLabel} did: `removed` is false when GitHub said the label was not
+ * on the issue. It is a hint: a DELETE retried after a 5xx can report false for a label the
+ * first attempt did remove.
+ */
 export interface RemoveLabelResult {
   readonly removed: boolean;
 }
 
+/** Options for {@link GitHubRest.getContent}. */
 export interface GetContentOptions {
   /** Branch, tag or commit SHA to read from. Defaults to the default branch. */
   readonly gitRef?: string;
@@ -636,8 +640,8 @@ export function createGitHubRest(options: GitHubRestOptions): GitHubRest {
     async removeLabel(ref, issueNumber, name) {
       const path = repoPath(ref, 'issues', issueNumber);
       if (!path.ok) return path;
-      if (typeof name !== 'string' || name.trim() === '' || name === '.' || name === '..') {
-        return invalid('name', 'label name must be a non-blank string other than "." and ".."');
+      if (typeof name !== 'string' || name.trim() === '' || name === '.' || name === '..' || LONE_SURROGATE.test(name)) {
+        return invalid('name', 'label name must be a non-blank, well-formed string other than "." and ".."');
       }
       const removed = await send('DELETE', `${root}${path.value}/labels/${encodeURIComponent(name)}`);
       if (removed.ok) return ok({ removed: true });
@@ -718,6 +722,8 @@ const DIRECTIONS = new Set(['asc', 'desc']);
 const BASE64 = /^[A-Za-z0-9+/=\r\n]*$/;
 // Control characters (C0, DEL, C1).
 const CONTROL_CHAR = /[\u0000-\u001f\u007f-\u009f]/;
+/** An unpaired UTF-16 surrogate, which `encodeURIComponent` throws on. */
+const LONE_SURROGATE = /\p{Surrogate}/u;
 const MAX_CONTENT_PATH = 4096;
 
 function isRefName(gitRef: unknown): gitRef is string {
@@ -746,6 +752,7 @@ function contentPath(filePath: unknown): Result<string, ForgeError> {
   if (filePath.length > MAX_CONTENT_PATH) return bad(`path is longer than ${MAX_CONTENT_PATH} characters`);
   if (filePath.startsWith('/')) return bad('path must be relative, without a leading /');
   if (filePath.includes('\\') || CONTROL_CHAR.test(filePath)) return bad('path must not contain a backslash or control character');
+  if (LONE_SURROGATE.test(filePath)) return bad('path must not contain an unpaired surrogate');
   const segments = filePath.split('/');
   if (segments.some((segment) => segment === '' || segment === '.' || segment === '..')) {
     return bad('path must not contain "..", "." or empty segments');
