@@ -282,6 +282,13 @@ First the GitHub calls the products are waiting for (PLAN, Modules), then PLAN's
 - Goal: `getRef`, `createRef`, `createCommit(ref, { branch, message, expectedHeadSha, files })` through the Git data API (blob, tree, commit, then a non-forced ref update) and `createPullRequest(ref, { head, base, title, body })`, for BumpFix BF-017 and FlakeHound FH-016. It never force-updates a ref, refuses to write the repository's default branch unless `allowDefaultBranch` is set, and a head that moved is a conflict result.
 - Acceptance: tests with the fake HTTP client for a commit of changed and deleted files, a moved head, the default-branch refusal, rejected file paths and no retry of writes after a 5xx.
 
+### FC-043 Fake clock in the `withRunLimits` sync-throw test
+- Status: todo
+- Size: S
+- Depends on: FC-029
+- Goal: `withRunLimits programmer errors › handles a runner that throws synchronously` (`src/sandbox/limits.test.ts`) uses the real clock and expects `wallMs: 0`, so it fails whenever the call crosses a millisecond boundary. It turned `main` red on the merge of #45 (Actions run 52093931327) although the same code passed on the PR. Pass a `FakeClock` as the other `withRunLimits` tests do, then look through `src/**/*.test.ts` and `examples/**/*.test.ts` for other exact assertions on durations measured with the real clock and fix them the same way. No test is skipped, retried or loosened to a range.
+- Acceptance: the test uses a fake clock and still asserts `wallMs: 0` exactly; the PR lists every other real-clock duration assertion it found and how each was fixed (or says there were none); `npm run check` is green on the PR and on `main` after the merge.
+
 ### FC-038 Fuzz harness and YAML parser fuzz tests
 - Status: todo
 - Size: M
@@ -295,6 +302,13 @@ First the GitHub calls the products are waiting for (PLAN, Modules), then PLAN's
 - Depends on: FC-038, FC-032
 - Goal: run the FC-038 harness on `readZip`, webhook signature verification and event parsing, `extractJson` and the schema validator: expected failures are results, caps hold, and `__proto__` and deeply nested input are harmless.
 - Acceptance: one fuzz test per target inside `npm run check`, and a table case for every bug found.
+
+### FC-044 Fuzz the evidence renderers, Link headers and model responses
+- Status: todo
+- Size: M
+- Depends on: FC-038, FC-005, FC-006, FC-022, FC-023
+- Goal: run the FC-038 harness on the remaining code that reads untrusted text: `parseReport` followed by `renderMarkdown` and `renderSarif`, `parseLinkHeader`, and the Anthropic and OpenAI-compatible providers fed mutated answers through the fake HTTP client. Invariants: nothing throws; Markdown rendered from any report text adds no raw HTML, links, mentions or table cells (the promise in `renderMarkdown`'s TSDoc); SARIF output always parses with `JSON.parse`; `parseLinkHeader` returns only URLs that appear in the header; a malformed model answer is an `UPSTREAM` result, and its error message never quotes the answer beyond the documented cut or contains the API key.
+- Acceptance: one fuzz test per target inside `npm run check`, all of them together still under the FC-038 time budget, and a table case for every bug found.
 
 ### FC-040 Public API review and surface snapshot
 - Status: todo
@@ -316,6 +330,13 @@ First the GitHub calls the products are waiting for (PLAN, Modules), then PLAN's
 - Depends on: FC-041
 - Goal: make the package ready to publish to npm without publishing it: check the `files` list and `exports` against `npm pack --dry-run`, and add a release workflow that runs only on a published GitHub release with provenance and trusted publishing. Publishing and the npm account setup stay with the owner; document those steps in `docs/releasing.md`.
 - Acceptance: a test checks that every `exports` target is covered by `files`; the workflow has no stored token and minimal permissions.
+
+### FC-045 Stability policy and v1.0 notes
+- Status: todo
+- Size: S
+- Depends on: FC-039, FC-040, FC-041, FC-042, FC-044
+- Goal: the last M5 step in PLAN (v1.0). `docs/stability.md` says what 1.x promises: the export snapshot from FC-040 is the public API, which changes are breaking (a removed or renamed export, a changed error code or `details` field, a stricter input check), how deprecations are marked (TSDoc `@deprecated` and a CHANGELOG line, kept for at least one minor release) and which Node versions are supported. The CHANGELOG gets a dated `[1.0.0]` section summarising the API by entry point and every breaking change since 0.4.0, and the version is bumped. Tagging, the GitHub release and the npm publish stay with the owner (FC-042's `docs/releasing.md`).
+- Acceptance: a test checks that every export marked `@deprecated` has a CHANGELOG line naming it; `docs/stability.md` is linked from the README and passes the FC-041 link check; `npm pack --dry-run` lists only `files` entries.
 
 ## Documentation (owner request, 25 Dec 2026)
 
