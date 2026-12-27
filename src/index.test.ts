@@ -80,6 +80,8 @@ test('exposes the installation token cache in the github namespace', async () =>
 test('exposes the REST client and the http namespace', async () => {
   const forge = await import('./index.ts');
   assert.equal(typeof forge.github.createGitHubRest, 'function');
+  assert.equal(typeof forge.github.isBranchName, 'function');
+  assert.equal(forge.github.MAX_COMMIT_FILES, 100);
   assert.equal(typeof forge.http.createFetchClient, 'function');
   assert.equal(typeof forge.http.FakeHttpClient, 'function');
 });
