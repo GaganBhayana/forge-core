@@ -7,6 +7,7 @@ export const ERROR_CODES = [
   'TIMEOUT',
   'UPSTREAM',
   'BUDGET_EXCEEDED',
+  'CONFLICT',
 ] as const;
 
 /** One of {@link ERROR_CODES}. */
