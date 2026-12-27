@@ -409,8 +409,12 @@ export interface GitHubRest {
   /**
    * Writes `files` as one commit on top of `expectedHeadSha` through the Git data API (a blob
    * per written file, a tree on the head's tree, a commit) and moves `branch` to it with a
-   * non-forced update. A branch that no longer points at `expectedHeadSha`, before or during
-   * the call, is `CONFLICT` (`details.reason: 'head-moved'`) and the branch is left as it is.
+   * non-forced update. A branch that no longer points at `expectedHeadSha` when it is read, or
+   * that gained commits before the update, is `CONFLICT` (`details.reason: 'head-moved'`) and the
+   * branch is left as it is. GitHub's REST API has no compare-and-swap for refs, so a branch reset
+   * to an ancestor of `expectedHeadSha` between the read and the update is fast-forwarded, not
+   * reported. After a timeout or 5xx on the update the branch is read back, and success is
+   * reported if it points at the new commit.
    * The repository's default branch is refused (`INVALID_INPUT`, `details.reason:
    * 'default-branch'`) unless `allowDefaultBranch` is set. Paths are untrusted and checked
    * before anything is sent, and each path is looked up in the base tree first: a file written
@@ -669,7 +673,11 @@ export function createGitHubRest(options: GitHubRestOptions): GitHubRest {
       if (moved.error.code === 'INVALID_INPUT' && /not a fast.forward/i.test(githubText(moved.error))) {
         return headMoved(branch, expectedHeadSha, undefined, moved.error);
       }
-      return atStage(moved.error, 'update-ref', { commitSha: commit.value.sha });
+      // A timeout or 5xx may come after GitHub moved the branch; one read tells, without sending the PATCH again.
+      const landed = moved.error.retryable && (await readRef(base.value, `heads/${branch}`));
+      if (landed === false || !landed.ok || landed.value.sha !== commit.value.sha) {
+        return atStage(moved.error, 'update-ref', { commitSha: commit.value.sha });
+      }
     }
     return ok({ sha: commit.value.sha, treeSha: tree.value.sha, changed: true, url: commit.value.html_url ?? null });
   }

@@ -359,7 +359,7 @@ describe('createGitHubRest createCommit', () => {
       [[repoReply(), headReply(), parentReply(), ...lookups(), jsonResponse(500, {})], 'blob', 8],
       [[repoReply(), headReply(), parentReply(), ...lookups(), blobReply(1), blobReply(2), new ForgeError('TIMEOUT', 'timed out')], 'tree', 10],
       [[repoReply(), headReply(), parentReply(), ...lookups(), blobReply(1), blobReply(2), treeReply(), jsonResponse(503, {})], 'commit', 11],
-      [[repoReply(), headReply(), parentReply(), ...lookups(), blobReply(1), blobReply(2), treeReply(), commitReply(), jsonResponse(502, {})], 'update-ref', 12],
+      [[repoReply(), headReply(), parentReply(), ...lookups(), blobReply(1), blobReply(2), treeReply(), commitReply(), jsonResponse(502, {}), headReply()], 'update-ref', 13],
     ];
     for (const [replies, stage, count] of steps) {
       const { http, gh } = setup(replies);
@@ -376,6 +376,29 @@ describe('createGitHubRest createCommit', () => {
     const blob = await blobStep.gh.createCommit(REF, input);
     assert.ok(!blob.ok);
     assert.equal(blob.error.details['path'], 'src/a.ts');
+  });
+
+  it('reads the branch back after a lost ref update and reports success when it moved to the new commit', async () => {
+    const steps = () => [repoReply(), headReply(), parentReply(), ...lookups(), blobReply(1), blobReply(2), treeReply(), commitReply()];
+    const applied = setup([...steps(), new ForgeError('TIMEOUT', 'timed out'), jsonResponse(200, refBody('heads/fix', NEW_COMMIT))]);
+    const result = await applied.gh.createCommit(REF, input);
+    assert.deepEqual(result, {
+      ok: true,
+      value: { sha: NEW_COMMIT, treeSha: NEW_TREE, changed: true, url: `https://github.com/octo/hello-world/commit/${NEW_COMMIT}` },
+    });
+    assert.deepEqual(applied.http.requests.slice(-2).map(route), ['PATCH /git/refs/heads/fix', 'GET /git/ref/heads/fix'], 'the PATCH is not sent again');
+
+    const notApplied = setup([...steps(), jsonResponse(502, {}), headReply()]);
+    const failed = await notApplied.gh.createCommit(REF, input);
+    assert.ok(!failed.ok);
+    assert.equal(failed.error.code, 'UPSTREAM');
+    assert.equal(failed.error.details['stage'], 'update-ref');
+    assert.equal(failed.error.details['commitSha'], NEW_COMMIT);
+
+    const refusedNoRead = setup([...steps(), jsonResponse(422, { message: 'Protected branch update failed for refs/heads/fix.' })]);
+    const refused = await refusedNoRead.gh.createCommit(REF, input);
+    assert.ok(!refused.ok);
+    assert.equal(refusedNoRead.http.requests.at(-1)?.method, 'PATCH', 'a refusal is final: no read-back');
   });
 
   it('retries a write only after a rate limit, and retries reads after a 5xx', async () => {
