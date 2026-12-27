@@ -73,6 +73,17 @@ describe('git ref and path checks', () => {
       assert.ok(!result.error.message.includes('passwd'), 'the path is not quoted');
     }
     assert.equal(checkCommitFiles([{ path: '.github/workflows/ci.yml', content: 'x' }]).ok, true, '.github is not .git');
+  });
+
+  it('refuses the NTFS and HFS+ spellings of .git that git refuses', () => {
+    // git update-index refuses each of these as "Invalid path" (is_ntfs_dotgit / is_hfs_dotgit).
+    const aliases = ['.git.', '.git ', '.git. .', 'GIT~1/config', 'a/.git./x', '.git::$INDEX_ALLOCATION/x', '.g\u200cit/config', '\ufeff.GIT/hooks/x', '.gi\u206at'];
+    for (const path of aliases) {
+      const result = checkCommitFiles([{ path, content: 'x' }]);
+      assert.ok(!result.ok, JSON.stringify(path));
+      assert.equal(result.error.details['field'], 'files');
+    }
+    for (const path of ['.gitx', 'git~2', '.git-blame-ignore-revs', 'x.git', 'git']) assert.equal(checkCommitFiles([{ path, content: 'x' }]).ok, true, path);
     assert.equal(checkCommitFiles([{ path: 'a.gitignore', content: 'x' }, { path: '.gitignore', content: 'x' }]).ok, true);
   });
 

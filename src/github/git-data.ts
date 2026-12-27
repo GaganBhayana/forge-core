@@ -72,6 +72,10 @@ const OWNER = /^[A-Za-z0-9-]{1,39}$/;
 const BAD_REF_CHAR = /[\s\u0000-\u001f\u007f~^:?*[\\]/;
 const CONTROL_CHAR = /[\u0000-\u001f\u007f-\u009f]/;
 const LONE_SURROGATE = /\p{Surrogate}/u;
+// Code points HFS+ ignores in names (git's is_hfs_dotgit), so `.g\u200cit` opens `.git` on macOS.
+const HFS_IGNORABLE = /[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/g;
+// What NTFS opens as `.git`: trailing dots and spaces are dropped, `git~1` is its short name, `:` starts a stream.
+const NTFS_DOT_GIT = /^(?:\.git|git~1)(?:[. ]*$|:)/;
 const MAX_REF = 255;
 const MAX_PATH = 4096;
 
@@ -119,8 +123,16 @@ export interface CheckedFile {
 }
 
 /**
+ * True for a path segment that git, Windows or macOS would treat as `.git`: `.git` in any case,
+ * with trailing dots or spaces, as `git~1`, followed by `:`, or with HFS+-ignorable code points.
+ */
+function isDotGit(segment: string): boolean {
+  return NTFS_DOT_GIT.test(segment.replace(HFS_IGNORABLE, '').toLowerCase());
+}
+
+/**
  * Checks untrusted commit paths: relative and `/`-separated, without a `..`, `.` or empty
- * segment, a `.git` segment (any case), a backslash, control character or unpaired surrogate,
+ * segment, a `.git` segment (any case, or a spelling NTFS or HFS+ opens as `.git`), a backslash, control character or unpaired surrogate,
  * with no path given twice and no path inside another one.
  */
 export function checkCommitFiles(files: unknown): Result<CheckedFile[], ForgeError> {
@@ -157,7 +169,7 @@ function checkFile(file: unknown, index: number): Result<CheckedFile, ForgeError
   }
   const segments = path.split('/');
   if (segments.some((segment) => segment === '' || segment === '.' || segment === '..')) return bad('path must not contain "..", "." or empty segments');
-  if (segments.some((segment) => segment.toLowerCase() === '.git')) return bad('path must not contain a .git segment');
+  if (segments.some(isDotGit)) return bad('path must not contain a .git segment');
   if (mode !== '100644' && mode !== '100755') return bad('mode must be 100644 or 100755');
   let base64: string | null;
   if (content === null) base64 = null;
