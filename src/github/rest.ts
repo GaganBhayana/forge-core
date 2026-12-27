@@ -24,6 +24,7 @@ import {
   isObjectId,
   isPullHead,
   refName,
+  type CheckedFile,
   type CommitResult,
   type CreateCommitInput,
   type CreatePullRequestInput,
@@ -150,6 +151,10 @@ const gitRefSchema = object({ ref: string(), object: object({ sha: string(), typ
 const repositorySchema = object({ default_branch: string() });
 const gitCommitSchema = object({ sha: string(), tree: object({ sha: string() }), html_url: optional(string()) });
 const gitObjectSchema = object({ sha: string() });
+const gitTreeSchema = object({
+  truncated: optional(boolean()),
+  tree: array(object({ path: string(), mode: string(), type: string(), sha: string() })),
+});
 const workflowJobsPageSchema = object({ jobs: array(workflowJobSchema) });
 
 /** A pull request, trimmed to the fields forge-core reads. */
@@ -408,7 +413,10 @@ export interface GitHubRest {
    * the call, is `CONFLICT` (`details.reason: 'head-moved'`) and the branch is left as it is.
    * The repository's default branch is refused (`INVALID_INPUT`, `details.reason:
    * 'default-branch'`) unless `allowDefaultBranch` is set. Paths are untrusted and checked
-   * before anything is sent. No write is retried after a 5xx or timeout, only after
+   * before anything is sent, and each path is looked up in the base tree first: a file written
+   * without `mode` keeps the mode it has, a directory, submodule, path under a file or symbolic
+   * link (without `mode`) is refused (`INVALID_INPUT`, `details.reason: 'not-a-file'`), and
+   * deleting a file that is not there is skipped. No write is retried after a 5xx or timeout, only after
    * `RATE_LIMITED`; a failure names the step in `details.stage`, and objects already made are
    * left unreferenced. When the files already match the head nothing is written.
    */
@@ -630,16 +638,23 @@ export function createGitHubRest(options: GitHubRestOptions): GitHubRest {
     if (head.value.sha !== expectedHeadSha) return headMoved(branch, expectedHeadSha, head.value.sha);
     const parent = await call('GET', `${base.value}/git/commits/${expectedHeadSha}`, gitCommitSchema);
     if (!parent.ok) return atStage(parent.error, 'parent');
+    const found = await readBaseEntries(base.value, parent.value.tree.sha, files.value.map((file) => file.path));
+    if (!found.ok) return found;
+    const planned = planEntries(files.value, found.value);
+    if (!planned.ok) return planned;
+    if (planned.value.length === 0) {
+      return ok({ sha: expectedHeadSha, treeSha: parent.value.tree.sha, changed: false, url: parent.value.html_url ?? null });
+    }
 
     const entries: Record<string, unknown>[] = [];
-    for (const file of files.value) {
+    for (const { file, mode } of planned.value) {
       let sha: string | null = null;
       if (file.base64 !== null) {
         const blob = await call('POST', `${base.value}/git/blobs`, gitObjectSchema, { content: file.base64, encoding: 'base64' });
         if (!blob.ok) return atStage(blob.error, 'blob', { path: file.path });
         sha = blob.value.sha;
       }
-      entries.push({ path: file.path, mode: file.mode, type: 'blob', sha });
+      entries.push({ path: file.path, mode, type: 'blob', sha });
     }
     const tree = await call('POST', `${base.value}/git/trees`, gitObjectSchema, { base_tree: parent.value.tree.sha, tree: entries });
     if (!tree.ok) return atStage(tree.error, 'tree');
@@ -657,6 +672,44 @@ export function createGitHubRest(options: GitHubRestOptions): GitHubRest {
       return atStage(moved.error, 'update-ref', { commitSha: commit.value.sha });
     }
     return ok({ sha: commit.value.sha, treeSha: tree.value.sha, changed: true, url: commit.value.html_url ?? null });
+  }
+
+  /** Looks up each path in the base tree, one directory listing at a time (each listing is read once). */
+  async function readBaseEntries(base: string, rootTree: string, paths: readonly string[]): Promise<Result<BaseEntry[], ForgeError>> {
+    const listings = new Map<string, TreeListing>();
+    const list = async (sha: string): Promise<Result<TreeListing, ForgeError>> => {
+      const cached = listings.get(sha);
+      if (cached !== undefined) return ok(cached);
+      const read = await call('GET', `${base}/git/trees/${sha}`, gitTreeSchema);
+      if (!read.ok) return atStage(read.error, 'base-tree');
+      const listing = { truncated: read.value.truncated === true, entries: new Map(read.value.tree.map((item) => [item.path, item])) };
+      listings.set(sha, listing);
+      return ok(listing);
+    };
+    const found: BaseEntry[] = [];
+    for (const path of paths) {
+      const names = path.split('/');
+      let treeSha = rootTree;
+      let entry: BaseEntry = { kind: 'unknown' };
+      for (const [depth, name] of names.entries()) {
+        const listing = await list(treeSha);
+        if (!listing.ok) return listing;
+        const item = listing.value.entries.get(name);
+        if (item === undefined) {
+          entry = { kind: listing.value.truncated ? 'unknown' : 'missing' };
+          break;
+        }
+        const last = depth === names.length - 1;
+        if (!last && item.type !== 'tree') entry = { kind: 'blocked' };
+        else if (!last && isObjectId(item.sha)) {
+          treeSha = item.sha;
+          continue;
+        } else if (last) entry = baseEntry(item);
+        break;
+      }
+      found.push(entry);
+    }
+    return ok(found);
   }
 
   return {
@@ -865,6 +918,47 @@ export function createGitHubRest(options: GitHubRestOptions): GitHubRest {
       return created;
     },
   };
+}
+
+interface TreeListing {
+  readonly truncated: boolean;
+  readonly entries: ReadonlyMap<string, { readonly mode: string; readonly type: string; readonly sha: string }>;
+}
+
+/**
+ * A commit path in the base tree: a regular file and its mode, a symbolic link, absent,
+ * `blocked` (a directory or submodule, or under something that is not a directory), or
+ * `unknown` when GitHub cut a listing short.
+ */
+type BaseEntry =
+  | { readonly kind: 'file'; readonly mode: '100644' | '100755' }
+  | { readonly kind: 'symlink' | 'missing' | 'blocked' | 'unknown' };
+
+function baseEntry(item: { readonly mode: string; readonly type: string }): BaseEntry {
+  if (item.type === 'blob' && (item.mode === '100644' || item.mode === '100755')) return { kind: 'file', mode: item.mode };
+  if (item.type === 'blob' && item.mode === '120000') return { kind: 'symlink' };
+  return { kind: 'blocked' };
+}
+
+/**
+ * Decides each file's tree entry from what the base tree holds: a written file keeps an existing
+ * file's mode unless one was given; a directory, submodule or path under a file is refused, and so
+ * is overwriting a symbolic link without a `mode`; deleting a file that is not there is dropped.
+ */
+function planEntries(files: readonly CheckedFile[], found: readonly BaseEntry[]): Result<{ file: CheckedFile; mode: string }[], ForgeError> {
+  const planned: { file: CheckedFile; mode: string }[] = [];
+  for (const [index, file] of files.entries()) {
+    const entry = found[index] ?? { kind: 'unknown' };
+    const deleting = file.base64 === null;
+    if (entry.kind === 'blocked' || (entry.kind === 'symlink' && !deleting && file.mode === undefined)) {
+      const what = entry.kind === 'symlink' ? 'a symbolic link (pass a mode to replace it with a file)' : 'a directory or submodule, or inside a file';
+      return invalid('files', `file ${index}: the path is ${what} in the base tree`, { index, reason: 'not-a-file' });
+    }
+    if (deleting && entry.kind === 'missing') continue;
+    const existing = entry.kind === 'file' ? entry.mode : entry.kind === 'symlink' ? '120000' : '100644';
+    planned.push({ file, mode: deleting ? existing : (file.mode ?? (entry.kind === 'file' ? entry.mode : '100644')) });
+  }
+  return ok(planned);
 }
 
 /** GitHub's message for an error, empty when there is none. */

@@ -19,7 +19,8 @@ export interface CreateRefInput {
 
 /**
  * One file in a commit. `content` replaces the file (a string is written as UTF-8) and `null`
- * deletes it. `mode` defaults to `100644`; pass `100755` to keep an executable bit.
+ * deletes it. Without `mode` a file that exists keeps its mode (`100644` or `100755`) and a new
+ * one is `100644`; pass `mode` to change it. Deleting a file that is not there is a no-op.
  */
 export interface CommitFile {
   readonly path: string;
@@ -115,10 +116,10 @@ export function encodeRefPath(name: string): string {
   return name.split('/').map((segment) => encodeURIComponent(segment)).join('/');
 }
 
-/** A checked commit file: the path as given, its mode and its content as base64 (`null` deletes). */
+/** A checked commit file: the path as given, the mode if one was given and the content as base64 (`null` deletes). */
 export interface CheckedFile {
   readonly path: string;
-  readonly mode: '100644' | '100755';
+  readonly mode?: '100644' | '100755';
   readonly base64: string | null;
 }
 
@@ -161,7 +162,7 @@ export function checkCommitFiles(files: unknown): Result<CheckedFile[], ForgeErr
 function checkFile(file: unknown, index: number): Result<CheckedFile, ForgeError> {
   const bad = (message: string) => invalid('files', `file ${index}: ${message}`, { index });
   if (typeof file !== 'object' || file === null) return bad('must be an object');
-  const { path, content, mode = '100644' } = file as Partial<CommitFile>;
+  const { path, content, mode } = file as Partial<CommitFile>;
   if (typeof path !== 'string' || path === '' || path.length > MAX_PATH) return bad(`path must be a string of 1 to ${MAX_PATH} characters`);
   if (path.startsWith('/')) return bad('path must be relative, without a leading /');
   if (path.includes('\\') || CONTROL_CHAR.test(path) || LONE_SURROGATE.test(path)) {
@@ -170,7 +171,7 @@ function checkFile(file: unknown, index: number): Result<CheckedFile, ForgeError
   const segments = path.split('/');
   if (segments.some((segment) => segment === '' || segment === '.' || segment === '..')) return bad('path must not contain "..", "." or empty segments');
   if (segments.some(isDotGit)) return bad('path must not contain a .git segment');
-  if (mode !== '100644' && mode !== '100755') return bad('mode must be 100644 or 100755');
+  if (mode !== undefined && mode !== '100644' && mode !== '100755') return bad('mode must be 100644 or 100755');
   let base64: string | null;
   if (content === null) base64 = null;
   else if (typeof content === 'string') {
@@ -178,7 +179,7 @@ function checkFile(file: unknown, index: number): Result<CheckedFile, ForgeError
     base64 = Buffer.from(content, 'utf8').toString('base64');
   } else if (content instanceof Uint8Array) base64 = Buffer.from(content.buffer, content.byteOffset, content.byteLength).toString('base64');
   else return bad('content must be a string, a Uint8Array or null');
-  return ok({ path, mode, base64 });
+  return ok({ path, base64, ...(mode === undefined ? {} : { mode }) });
 }
 
 /** Checks a pull request's `head`: a branch name, or `owner:branch`. */
