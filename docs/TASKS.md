@@ -276,7 +276,7 @@ First the GitHub calls the products are waiting for (PLAN, Modules), then PLAN's
 - Acceptance: tests for each call, names with `/`, `?` and `#`, the `.` and `..` names, a label that is not on the issue, and a 5xx on create that is not retried.
 
 ### FC-037 Branches, commits and pull requests
-- Status: review (PR #45)
+- Status: done (PR #45)
 - Size: M
 - Depends on: FC-035
 - Goal: `getRef`, `createRef`, `createCommit(ref, { branch, message, expectedHeadSha, files })` through the Git data API (blob, tree, commit, then a non-forced ref update) and `createPullRequest(ref, { head, base, title, body })`, for BumpFix BF-017 and FlakeHound FH-016. It never force-updates a ref, refuses to write the repository's default branch unless `allowDefaultBranch` is set, and a head that moved is a conflict result.
