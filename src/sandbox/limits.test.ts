@@ -324,7 +324,9 @@ describe('withRunLimits programmer errors', () => {
   });
 
   it('handles a runner that throws synchronously', async () => {
-    const runner = withRunLimits({ run: () => { throw new RangeError('bad'); } }, { maxRuns: 1, maxTotalMs: 100 });
+    // A fake clock: with the real one the call can cross a millisecond boundary and record wallMs: 1.
+    const clock = new FakeClock({ start: 1_000 });
+    const runner = withRunLimits({ run: () => { throw new RangeError('bad'); } }, { maxRuns: 1, maxTotalMs: 100, clock });
     await assert.rejects(runner.run('a', [], opts), RangeError);
     assert.deepEqual(runner.usage(), { runs: 0, running: 0, refused: 0, wallMs: 0, reservedMs: 0, outputBytes: 0 });
   });
