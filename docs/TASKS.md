@@ -283,7 +283,7 @@ First the GitHub calls the products are waiting for (PLAN, Modules), then PLAN's
 - Acceptance: tests with the fake HTTP client for a commit of changed and deleted files, a moved head, the default-branch refusal, rejected file paths and no retry of writes after a 5xx.
 
 ### FC-043 Fake clock in the `withRunLimits` sync-throw test
-- Status: todo
+- Status: done (PR #47)
 - Size: S
 - Depends on: FC-029
 - Goal: `withRunLimits programmer errors › handles a runner that throws synchronously` (`src/sandbox/limits.test.ts`) uses the real clock and expects `wallMs: 0`, so it fails whenever the call crosses a millisecond boundary. It turned `main` red on the merge of #45 (Actions run 52093931327) although the same code passed on the PR. Pass a `FakeClock` as the other `withRunLimits` tests do, then look through `src/**/*.test.ts` and `examples/**/*.test.ts` for other exact assertions on durations measured with the real clock and fix them the same way. No test is skipped, retried or loosened to a range.
