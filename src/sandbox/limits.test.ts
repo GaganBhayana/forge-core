@@ -331,6 +331,26 @@ describe('withRunLimits programmer errors', () => {
     assert.deepEqual(runner.usage(), { runs: 0, running: 0, refused: 0, wallMs: 0, reservedMs: 0, outputBytes: 0 });
   });
 
+  it('charges the time spent before a synchronous throw and releases the run slot', async () => {
+    const clock = new FakeClock({ start: 1_000 });
+    let calls = 0;
+    const inner: Runner = {
+      run(command, args, options) {
+        calls += 1;
+        if (calls === 1) {
+          clock.advance(4);
+          throw new RangeError('bad');
+        }
+        return new FakeRunner(clock).run(command, args, options);
+      },
+    };
+    const runner = withRunLimits(inner, { maxRuns: 1, maxTotalMs: 100, clock });
+    await assert.rejects(runner.run('a', [], opts), RangeError);
+    assert.deepEqual(runner.usage(), { runs: 0, running: 0, refused: 0, wallMs: 4, reservedMs: 0, outputBytes: 0 });
+    assert.ok((await runner.run('b', [], opts)).ok);
+    assert.deepEqual(runner.usage(), { runs: 1, running: 0, refused: 0, wallMs: 4, reservedMs: 0, outputBytes: 0 });
+  });
+
   it('throws a RangeError for a timeoutMs that is not a positive finite number, before counting', async () => {
     const { inner, runner } = setup({ maxRuns: 1, maxTotalMs: 1_000 });
     for (const timeoutMs of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, '5' as unknown as number]) {
