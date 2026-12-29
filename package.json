@@ -74,7 +74,7 @@
     "build": "tsc -p tsconfig.build.json",
     "prepare": "npm run build",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "node --conditions=forge-core-source --test \"src/**/*.test.ts\" \"examples/**/*.test.ts\"",
+    "test": "node --conditions=forge-core-source --test \"src/**/*.test.ts\" \"examples/**/*.test.ts\" \"test/**/*.test.ts\"",
     "check": "npm run typecheck && npm test"
   },
   "devDependencies": {
