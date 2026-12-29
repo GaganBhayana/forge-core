@@ -87,20 +87,40 @@ test('fuzz: parseYaml never throws, stays fast, returns plain JSON and never quo
   assert.equal(report.failure, undefined);
 });
 
+// Seeds at the edge of the default limits, so mutations cross them: a value line a few characters
+// under maxLineLength (a duplicated slice or repeated token pushes it over) and nesting one level
+// under maxDepth (a repeated "[" or "- " pushes it over).
+const longLine = `long: ${MARKER}${'x'.repeat(YAML_LIMITS.maxLineLength - 40)}\n`;
+const nearLimitSeeds = [
+  longLine,
+  `${'- '.repeat(YAML_LIMITS.maxDepth - 1)}${MARKER}\n`,
+  `deep: ${'['.repeat(YAML_LIMITS.maxDepth - 2)}${MARKER}${']'.repeat(YAML_LIMITS.maxDepth - 2)}\n`,
+  `${longLine}${seeds[2]}${longLine}`,
+];
+
 test('fuzz: parseYaml with the default limits on long, repetitive input', () => {
+  const reached = new Set<string>();
+  let longest = 0;
   const report = fuzz({
     ...corpus,
+    seeds: [...seeds, ...nearLimitSeeds],
     maxLength: 65_536,
     name: 'parseYaml (default limits)',
     iterations: 2000,
     seed: 7,
     timeLimitMs: 250,
     target: (input) => {
+      longest = Math.max(longest, input.length);
       const parsed = parseYaml(input);
+      if (!parsed.ok) reached.add(parsed.error.code);
       return parsed.ok ? checkValue(parsed.value, 0, YAML_LIMITS.maxDepth) : checkYamlError(parsed.error, input);
     },
   });
   assert.equal(report.failure, undefined);
+  // The run must actually reach the default limits, or it says nothing about them.
+  assert.ok(reached.has('line_too_long'), 'some input crossed maxLineLength');
+  assert.ok(reached.has('too_deep'), 'some input crossed maxDepth');
+  assert.ok(longest > 2 * YAML_LIMITS.maxLineLength, `longest input was ${longest} code units`);
 });
 
 const policy = object(
