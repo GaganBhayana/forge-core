@@ -7,9 +7,11 @@
  * So a failure is replayed exactly by {@link fuzzInput} with the reported seed and iteration,
  * or by running the whole test again with `FUZZ_SEED=<seed>`.
  *
- * Targets are synchronous. A target fails by throwing or by returning a string that says
- * which invariant broke; a call slower than `timeLimitMs` also fails. Slow calls cannot be
- * interrupted, so the time is measured after the call returns.
+ * Targets are synchronous and deterministic. A target fails by throwing or by returning a string
+ * that says which invariant broke; a call slower than `timeLimitMs` also fails. Slow calls cannot be
+ * interrupted, so the time is measured after the call returns. A slow call is timed again up to
+ * {@link SLOW_TRIES} times in all and fails only if every try is over the limit, so a one-off pause
+ * of a shared CI runner (garbage collection, another test process) is not reported as a finding.
  */
 
 /** What the fuzzer mutates and how large inputs may grow. */
@@ -33,7 +35,7 @@ export interface FuzzOptions extends FuzzCorpus {
   readonly iterations: number;
   /** Run seed, a 32-bit unsigned integer. `FUZZ_SEED` in the environment overrides it for {@link fuzz}. Defaults to 1. */
   readonly seed?: number;
-  /** Slowest allowed call in milliseconds. Defaults to 1000. */
+  /** Slowest allowed call in milliseconds, on the fastest of {@link SLOW_TRIES} tries. Defaults to 1000. */
   readonly timeLimitMs?: number;
   readonly target: FuzzTarget;
   /** Milliseconds clock for the time limit; defaults to `performance.now`. */
@@ -50,6 +52,7 @@ export interface FuzzFailure {
   /** The thrown error's message, the description returned, or the time taken. */
   readonly message: string;
   readonly input: string;
+  /** Time of the call; for `slow`, the fastest of the tries. */
   readonly elapsedMs: number;
 }
 
@@ -73,6 +76,9 @@ export const DEFAULT_TOKENS: readonly string[] = [
 
 /** Default run seed when neither the options nor `FUZZ_SEED` give one. */
 export const DEFAULT_FUZZ_SEED = 1;
+
+/** How many times in all a call over the time limit is timed before it counts as slow. */
+export const SLOW_TRIES = 3;
 
 const MAX_STACKED_MUTATIONS = 4;
 const MAX_REPEAT = 600;
@@ -235,8 +241,13 @@ export function runFuzz(options: FuzzOptions): FuzzReport {
       kind = 'throw';
       message = caught instanceof Error ? `${caught.name}: ${caught.message}` : `non-error thrown: ${String(caught)}`;
     }
-    const elapsedMs = clock() - before;
-    if (kind === undefined && elapsedMs > timeLimitMs) [kind, message] = ['slow', `took ${elapsedMs.toFixed(1)} ms, limit ${timeLimitMs} ms`];
+    let elapsedMs = clock() - before;
+    if (kind === undefined && elapsedMs > timeLimitMs) {
+      elapsedMs = fastestRetry(options.target, input, clock, elapsedMs, timeLimitMs);
+      if (elapsedMs > timeLimitMs) {
+        [kind, message] = ['slow', `took ${elapsedMs.toFixed(1)} ms or more on each of ${SLOW_TRIES} tries, limit ${timeLimitMs} ms`];
+      }
+    }
     if (kind !== undefined) {
       const failure: FuzzFailure = { name: options.name, seed, iteration, kind, message, input, elapsedMs };
       return { name: options.name, seed, iterations: iteration + 1, elapsedMs: clock() - started, failure };
@@ -245,17 +256,53 @@ export function runFuzz(options: FuzzOptions): FuzzReport {
   return { name: options.name, seed, iterations: options.iterations, elapsedMs: clock() - started };
 }
 
-const SHOWN_INPUT = 2000;
+/** Times `target(input)` again until a try is within the limit or {@link SLOW_TRIES} tries are done; returns the fastest. */
+function fastestRetry(target: FuzzTarget, input: string, clock: () => number, first: number, timeLimitMs: number): number {
+  let fastest = first;
+  for (let attempt = 1; attempt < SLOW_TRIES && fastest > timeLimitMs; attempt++) {
+    const before = clock();
+    try {
+      target(input);
+    } catch {
+      // The first try already passed; a deterministic target cannot fail now, and only the time matters here.
+    }
+    fastest = Math.min(fastest, clock() - before);
+  }
+  return fastest;
+}
 
-/** A failure as text for a test log: what broke, how to replay it, and the input as a JSON string (cut when long). */
+const SHOWN_INPUT = 2000;
+const SHOWN_MESSAGE = 300;
+const SHOWN_NAME = 100;
+
+/** Escapes everything outside printable ASCII as `\uXXXX`, so invisible and line-breaking characters show in logs. */
+function escapeForLog(text: string): string {
+  return text.replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+}
+
+/** The longest start of escaped `text` of at most `max` characters that does not end inside an escape. */
+function cutEscaped(text: string, max: number): string {
+  let end = 0;
+  for (const match of text.matchAll(/\\u[0-9a-f]{4}|\\[\s\S]|[\s\S]/g)) {
+    if (end + match[0].length > max) break;
+    end += match[0].length;
+  }
+  return text.slice(0, end);
+}
+
+/**
+ * A failure as text for a test log: what broke, how to replay it, and the input as a JSON string.
+ * The input, message and name are all escaped (a message may quote the input) and cut when long.
+ */
 export function formatFuzzFailure(failure: FuzzFailure): string {
-  // Escape everything outside printable ASCII, so invisible and line-breaking characters show in logs.
-  const json = JSON.stringify(failure.input).replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
-  const shown = json.length > SHOWN_INPUT ? `${json.slice(0, SHOWN_INPUT)}… (${failure.input.length} code units; replay for all of it)` : json;
+  const json = escapeForLog(JSON.stringify(failure.input));
+  const input = json.length > SHOWN_INPUT ? `${cutEscaped(json, SHOWN_INPUT)}… (${failure.input.length} code units; replay for all of it)` : json;
+  const message = escapeForLog(failure.message);
+  const shownMessage = message.length > SHOWN_MESSAGE ? `${cutEscaped(message, SHOWN_MESSAGE)}…` : message;
   return [
-    `fuzz target "${failure.name}" failed (${failure.kind}): ${failure.message}`,
+    `fuzz target "${cutEscaped(escapeForLog(failure.name), SHOWN_NAME)}" failed (${failure.kind}): ${shownMessage}`,
     `replay: fuzzInput(corpus, ${failure.seed}, ${failure.iteration}), or FUZZ_SEED=${failure.seed} for the whole run`,
-    `input: ${shown}`,
+    `input: ${input}`,
   ].join('\n');
 }
 

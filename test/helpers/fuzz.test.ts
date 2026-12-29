@@ -87,7 +87,46 @@ test('a call slower than the time limit fails, measured on the given clock', () 
   assert.equal(report.failure?.kind, 'slow');
   assert.equal(report.failure?.iteration, 1);
   assert.equal(report.failure?.elapsedMs, 25);
-  assert.equal(report.failure?.message, 'took 25.0 ms, limit 20 ms');
+  assert.equal(report.failure?.message, 'took 25.0 ms or more on each of 3 tries, limit 20 ms');
+});
+
+test('a one-off slow call is timed again and not reported; a call slow every time is', () => {
+  // Shared CI runners pause a process now and then; only a call that is slow on every try is a finding.
+  let now = 0;
+  let calls = 0;
+  const spike = runFuzz({
+    ...corpus,
+    name: 'spike',
+    iterations: 5,
+    timeLimitMs: 20,
+    clock: () => now,
+    target: () => {
+      calls++;
+      now += calls === 3 ? 500 : 1;
+    },
+  });
+  assert.equal(spike.failure, undefined);
+  assert.equal(calls, 6, 'the slow call is timed once more');
+
+  const tries: number[] = [];
+  const slow = runFuzz({
+    ...corpus,
+    name: 'slow every time',
+    iterations: 5,
+    timeLimitMs: 20,
+    clock: () => now,
+    target: (input) => {
+      if (input !== corpus.seeds[1]) return;
+      const took = [30, 40, 25][tries.length] ?? 1;
+      tries.push(took);
+      now += took;
+    },
+  });
+  assert.deepEqual(tries, [30, 40, 25]);
+  assert.equal(slow.failure?.kind, 'slow');
+  assert.equal(slow.failure?.iteration, 1);
+  assert.equal(slow.failure?.elapsedMs, 25, 'the fastest of the three tries');
+  assert.equal(slow.failure?.message, 'took 25.0 ms or more on each of 3 tries, limit 20 ms');
 });
 
 test('a clean run reports every iteration and no failure', () => {
@@ -128,4 +167,19 @@ test('formatted failures escape invisible characters and cut long inputs', () =>
   const long = formatFuzzFailure({ ...failure, input: 'x'.repeat(5000) });
   assert.ok(long.includes('… (5000 code units; replay for all of it)'));
   assert.ok(long.length < 2400);
+});
+
+test('formatted failures escape the message and name too, and never cut an escape in half', () => {
+  // A message can quote the input (that is what some invariants look for), so it is as untrusted as the input.
+  const failure: FuzzFailure = { name: 'n\u202e', seed: 1, iteration: 4, kind: 'invariant', message: `leaked "x\u2028\u202e\nfake: line"`, input: '', elapsedMs: 0 };
+  const text = formatFuzzFailure(failure);
+  assert.match(text, /^[\x20-\x7e\n]*$/);
+  assert.equal(text.split('\n').length, 3, text);
+  assert.ok(text.includes('fuzz target "n\\u202e" failed (invariant): leaked "x\\u2028\\u202e\\u000afake: line"'), text);
+  assert.ok(formatFuzzFailure({ ...failure, message: 'm'.repeat(5000) }).length < 2400);
+  for (const pad of [0, 1, 2, 3, 4, 5]) {
+    const shown = formatFuzzFailure({ ...failure, input: 'x'.repeat(pad) + '\u00e9'.repeat(1000) }).split('input: ')[1] as string;
+    const head = shown.split('…')[0] as string;
+    assert.match(head, /^"x*(?:\\u00e9)+$/, `pad ${pad}: ${head.slice(-12)}`);
+  }
 });
