@@ -27,6 +27,14 @@ const valid: [name: string, input: string, expected: unknown][] = [
   ['quoted keys', '"a b": 1\n\'c:d\': 2', { 'a b': 1, 'c:d': 2 }],
   ['plain keys stay strings', '1: one\ntrue: yes\nnull: x', { '1': 'one', true: 'yes', null: 'x' }],
   ['__proto__ is an ordinary key', '__proto__:\n  polluted: true', JSON.parse('{"__proto__":{"polluted":true}}')],
+  // Found by the FC-038 fuzzer: only spaces and tabs are trimmed; other Unicode white space is content.
+  ['no-break space is content', '\u00a0', '\u00a0'],
+  ['ideographic space at the end of a value is kept', 'k: J\u3000 ', { k: 'J\u3000' }],
+  ['no-break space before the colon stays in the key', 'k\u00a0: 1', { 'k\u00a0': 1 }],
+  ['line separator at the end of a flow item is kept', 'k: [a\u2028, b\t]', { k: ['a\u2028', 'b'] }],
+  ['indicator characters later in a key', 'a|b: 1\na>b: 2\na-b: 3', { 'a|b': 1, 'a>b': 2, 'a-b': 3 }],
+  ['a root block scalar ends at the document end marker', '>+\n\nx\n...\n', '\nx\n'],
+  ['a tab before a plain list item is separation', '-\tx\n- [-a, ?b]', ['x', ['-a', '?b']]],
 ];
 
 const scalars: [input: string, expected: unknown][] = [
@@ -53,6 +61,13 @@ const blockScalars: [name: string, input: string, expected: string][] = [
   ['folded keeps more-indented lines', 'a: >-\n  one\n    code\n  two', 'one\n  code\ntwo'],
   ['comment-like text inside is content', 'a: |\n  # not a comment\n  x: y', '# not a comment\nx: y\n'],
   ['empty block scalar', 'a: |\nb: 1', ''],
+  // Found by the FC-038 fuzzer: keep chomping kept no line breaks when the scalar had no content.
+  ['empty keep scalar keeps its empty lines', 'a: |+\n  \n\nb: 1', '\n\n'],
+  ['empty keep scalar at the end of the document', 'a: >+\n\n', '\n'],
+  ['empty strip and clip scalars stay empty', 'a: |-\n\n', ''],
+  ['leading empty lines no deeper than the first line', 'a: |\n \n  \n  x', '\n\nx\n'],
+  ['a tab after the indentation is content', 'a: |\n  \t\nb: 1', '\t\n'],
+  ['a tab-only line inside the scalar is content', 'a: |\n  x\n  \t\n  y', 'x\n\t\ny\n'],
 ];
 
 const invalid: [name: string, input: string, code: YamlErrorCode, line: number, column: number][] = [
@@ -77,6 +92,19 @@ const invalid: [name: string, input: string, code: YamlErrorCode, line: number, 
   ['plain value continued on the next line', 'a: one\n  two', 'bad_indentation', 2, 3],
   ['less indented sibling', 'a:\n    b: 1\n  c: 2', 'bad_indentation', 3, 3],
   ['list item after a key with a value', 'a: 1\n- b', 'syntax', 2, 1],
+  // Found by the FC-038 fuzzer: these were read as the keys "- [x, {b", "- c" and "|a".
+  ['list item holding ": " after a key with a value', 'a: 1\n- [x, {b: c}]', 'syntax', 2, 1],
+  ['list item with a mapping inside a mapping', 'a:\n  b: 1\n  - c: 2', 'syntax', 3, 3],
+  ['key starting with |', '|a: 1', 'syntax', 1, 2],
+  ['key starting with >', '>a: 1', 'syntax', 1, 2],
+  ['list item key starting with |', '- |a: 1', 'syntax', 1, 4],
+  ['second key starting with |', 'a: 1\n|b: 2', 'syntax', 2, 1],
+  ['flow map key starting with |', 'k: {|a: 1}', 'syntax', 1, 5],
+  ['flow list item starting with >', 'k: [>a]', 'syntax', 1, 5],
+  ['a lone - in a flow list', 'k: [-]', 'syntax', 1, 5],
+  ['a lone ? as a flow map key', 'k: {?, a: 1}', 'syntax', 1, 5],
+  ['a tab before a mapping in a list item', '- x\n-\tb: c', 'tab_indent', 2, 2],
+  ['a tab before a list in a list item', '- \t- a', 'tab_indent', 1, 3],
   ['mapping on the same line as a key', 'a: b: c', 'syntax', 1, 5],
   ['list on the same line as a key', 'a: - b', 'syntax', 1, 4],
   ['text after a quoted value', 'a: "x" y', 'syntax', 1, 8],
@@ -92,6 +120,8 @@ const invalid: [name: string, input: string, code: YamlErrorCode, line: number, 
   ['code point too large', 'a: "\\U00110000"', 'invalid_escape', 1, 5],
   ['block indentation indicator', 'a: |2\n   x', 'unsupported', 1, 5],
   ['text after a block scalar header', 'a: | x\n  y', 'syntax', 1, 6],
+  ['leading empty line indented more than the first line (fuzzer)', 'a: |-\n    \n  x', 'bad_indentation', 2, 3],
+  ['a tab inside the indentation ends the block scalar (fuzzer)', 'a: |\n  x\n \t\n  y', 'bad_indentation', 4, 3],
   ['reserved indicator', 'a: @x', 'syntax', 1, 4],
   ['plain value starting with ]', 'a: ]', 'syntax', 1, 4],
   ['plain value starting with }', 'a: }', 'syntax', 1, 4],

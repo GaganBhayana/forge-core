@@ -86,7 +86,8 @@ interface Key {
 // C0 controls other than tab, LF and CR; DEL; C1 controls other than NEL; and the noncharacters U+FFFE/U+FFFF.
 const FORBIDDEN = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u0084\u0086-\u009F￾￿]/;
 const BLANK = /^[ \t]*(?:#|$)/;
-const WHITESPACE_ONLY = /^[ \t]*$/;
+// Inside a block scalar only spaces indent, so a line holding a tab is content, never an empty line.
+const SPACES_ONLY = /^ *$/;
 const FLOW_INDICATORS = ',[]{}';
 
 /**
@@ -98,7 +99,8 @@ const FLOW_INDICATORS = ',[]{}';
  * Anchors, aliases, tags, directives, merge keys, complex keys, multiple documents and
  * multi-line plain, quoted or flow values are rejected (use a `|` or `>` block scalar for
  * long text), as are duplicate keys, tab indentation, plain values starting with an indicator
- * such as `]` or `@`, and documents over the {@link YAML_LIMITS}. Runs in time linear in the input.
+ * such as `]`, `@`, `|` or `>`, and documents over the {@link YAML_LIMITS}. Only spaces and tabs are white space
+ * (other Unicode spaces are content), and only spaces indent. Runs in time linear in the input.
  * Throws a `RangeError` only for invalid options.
  */
 export function parseYaml(text: string, options: YamlOptions = {}): Result<YamlValue, YamlError> {
@@ -205,6 +207,16 @@ function restIsBlank(raw: string, col: number): boolean {
   return p >= raw.length || (raw[p] === '#' && p > col);
 }
 
+/**
+ * Drops trailing spaces and tabs, the only white space in YAML. `trimEnd` would also drop
+ * characters such as U+00A0 and U+3000, which are content.
+ */
+function trimSpaces(text: string): string {
+  let end = text.length;
+  while (end > 0 && (text[end - 1] === ' ' || text[end - 1] === '\t')) end--;
+  return text.slice(0, end);
+}
+
 function isSequenceMarker(raw: string, col: number): boolean {
   return raw[col] === '-' && isSpaceOrEnd(raw, col + 1);
 }
@@ -269,6 +281,10 @@ function parseSequence(s: State, line: number, indent: number, depth: number): P
   for (;;) {
     const raw = s.lines[i] as string;
     const c = skipSpaces(raw, col + 1);
+    const gap = raw.slice(col + 1, c).indexOf('\t');
+    if (gap >= 0 && (isSequenceMarker(raw, c) || scanKey(raw, i, c))) {
+      fail('tab_indent', 'tabs are not allowed for indentation', i, col + 1 + gap);
+    }
     const item = restIsBlank(raw, col + 1) ? parseIndentedValue(s, i + 1, indent, depth, false) : parseNode(s, i, c, indent, depth);
     items.push(item.value);
     const j = nextEntry(s, item.next, indent);
@@ -319,12 +335,13 @@ function scanKey(raw: string, line: number, col: number): Key | undefined {
     const p = skipSpaces(raw, quoted.end);
     return raw[p] === ':' && isSpaceOrEnd(raw, p + 1) ? { text: quoted.value, quoted: true, col, after: p + 1 } : undefined;
   }
-  if (ch === '[' || ch === '{') return undefined;
+  // A key never starts a list item or a block scalar, so `- a: 1` and `|a: 1` are not keys.
+  if (ch === '[' || ch === '{' || ch === '|' || ch === '>' || isSequenceMarker(raw, col)) return undefined;
   for (let p = col; p < raw.length; p++) {
     const c = raw[p];
     if (c === '#' && p > col && (raw[p - 1] === ' ' || raw[p - 1] === '\t')) return undefined;
     if (c === ':' && isSpaceOrEnd(raw, p + 1)) {
-      const text = raw.slice(col, p).trimEnd();
+      const text = trimSpaces(raw.slice(col, p));
       return text === '' ? undefined : { text, quoted: false, col, after: p + 1 };
     }
   }
@@ -351,7 +368,7 @@ function parseInline(s: State, line: number, col: number, parentIndent: number, 
         fail('syntax', 'a mapping cannot start on the same line as a key; quote values that contain ": "', line, p);
       }
     }
-    return { value: resolvePlain(raw.slice(col, p).trimEnd(), line, col), next: line + 1 };
+    return { value: resolvePlain(trimSpaces(raw.slice(col, p)), line, col), next: line + 1 };
   }
   if (!restIsBlank(raw, end)) fail('syntax', 'unexpected text after the value', line, skipSpaces(raw, end));
   return { value, next: line + 1 };
@@ -435,16 +452,25 @@ function parseBlockScalar(s: State, line: number, col: number, parentIndent: num
 
   const count = s.lines.length;
   let first = line + 1;
-  while (first < count && WHITESPACE_ONLY.test(s.lines[first] as string)) first++;
-  const indent = first < count ? indentOf(s.lines[first] as string) : -1;
-  if (indent <= parentIndent || indent < 0) return { value: '', next: line + 1 };
+  while (first < count && SPACES_ONLY.test(s.lines[first] as string)) first++;
+  // A "---" or "..." line ends every block, also a block scalar at the root.
+  const indent = first < count && !endsBlock(s, first) ? indentOf(s.lines[first] as string) : -1;
+  if (indent <= parentIndent || indent < 0) {
+    // No content: keep chomping still keeps one line break per empty line (YAML 1.2, example 8.6).
+    return { value: chomp === 'keep' ? '\n'.repeat(first - line - 1) : '', next: line + 1 };
+  }
+  for (let i = line + 1; i < first; i++) {
+    if (indentOf(s.lines[i] as string) > indent) {
+      fail('bad_indentation', 'an empty line before a block scalar\'s first line is indented more than that line', i, indent);
+    }
+  }
 
   const body: string[] = [];
   let end = line + 1;
   for (; end < count; end++) {
     const text = s.lines[end] as string;
-    const blank = WHITESPACE_ONLY.test(text);
-    if (!blank && indentOf(text) < indent) break;
+    const blank = SPACES_ONLY.test(text);
+    if (!blank && (indentOf(text) < indent || endsBlock(s, end))) break;
     body.push(blank && text.length <= indent ? '' : text.slice(indent));
   }
   let last = body.length - 1;
@@ -529,6 +555,9 @@ function parseFlowScalar(raw: string, line: number, col: number, isKey: boolean)
   const ch = raw[col];
   if (ch === '"' || ch === "'") return { ...scanQuoted(raw, line, col), quoted: true };
   if (ch === ',' || ch === ']' || ch === '}' || isSequenceMarker(raw, col)) fail('syntax', 'expected a value', line, col);
+  if (ch === '|' || ch === '>') fail('syntax', 'a plain value cannot start with this character; quote it', line, col);
+  const after = raw[col + 1];
+  if ((ch === '-' || ch === '?') && (after === undefined || FLOW_INDICATORS.includes(after))) fail('syntax', 'expected a value', line, col);
   let p = col;
   for (; p < raw.length; p++) {
     const c = raw[p] as string;
@@ -536,7 +565,7 @@ function parseFlowScalar(raw: string, line: number, col: number, isKey: boolean)
     if (c === ':' && (isSpaceOrEnd(raw, p + 1) || FLOW_INDICATORS.includes(raw[p + 1] as string))) break;
     if (c === '#' && (raw[p - 1] === ' ' || raw[p - 1] === '\t')) break;
   }
-  const text = raw.slice(col, p).trimEnd();
+  const text = trimSpaces(raw.slice(col, p));
   if (text === '') fail('syntax', 'expected a value', line, col);
   return { value: isKey ? text : resolvePlain(text, line, col), end: p, quoted: false };
 }

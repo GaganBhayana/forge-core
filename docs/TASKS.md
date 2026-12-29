@@ -290,7 +290,7 @@ First the GitHub calls the products are waiting for (PLAN, Modules), then PLAN's
 - Acceptance: the test uses a fake clock and still asserts `wallMs: 0` exactly; the PR lists every other real-clock duration assertion it found and how each was fixed (or says there were none); `npm run check` is green on the PR and on `main` after the merge.
 
 ### FC-038 Fuzz harness and YAML parser fuzz tests
-- Status: todo
+- Status: done (PR #48)
 - Size: M
 - Depends on: FC-019
 - Goal: `test/helpers/fuzz.ts`: a seeded mutation fuzzer with no dependencies that runs a target over mutated seeds and prints the seed and input of a failure so it can be replayed. Use it on `parseYaml` and `loadConfig`: they never throw, return within a time limit and never put input text in an error message.
