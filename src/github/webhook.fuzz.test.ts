@@ -25,6 +25,11 @@ const seeds = [
   signed(small),
   signed(small, `  ${signBody(SECRET, small).toUpperCase().replace('SHA256=', 'sha256=')}\t`),
   signed(`{"text":"\u00e9\u{1f600}\ud800${MARKER}"}`),
+  // The prefix is case-sensitive: the right digest after an upper-case prefix is malformed.
+  signed(small, signBody(SECRET, small).replace('sha256=', 'SHA256=')),
+  // Blanks count towards the 256-character cap: the right digest padded to 256 is ok, to 257 is not.
+  signed(small, signBody(SECRET, small).padEnd(256, ' ')),
+  signed(small, signBody(SECRET, small).padEnd(257, ' ')),
   signed(small, `sha1=${'0'.repeat(40)}`),
   signed(small, ''),
   signed('', signBody(SECRET, '')),
@@ -36,6 +41,10 @@ function split(input: string): [header: string, body: string] {
   const at = input.indexOf('\n');
   return at === -1 ? [input, ''] : [input.slice(0, at), input.slice(at + 1)];
 }
+
+/** True when `value` is `expected` (`sha256=<lower-case hex>`) with the hex in any case. */
+const isDigest = (value: string, expected: string): boolean =>
+  value.startsWith('sha256=') && value.slice(7).toLowerCase() === expected.slice(7);
 
 const verdict = (result: Result<true, ForgeError>): string => (result.ok ? 'ok' : String(result.error.details['reason']));
 
@@ -52,8 +61,10 @@ test('fuzz: verifySignature never throws, accepts exactly the right digest and n
       const result = verifySignature(SECRET, body, header);
       const outcome = verdict(result);
       reached.add(outcome);
-      // The oracle: a header within the length cap whose trimmed value is the digest, in either case.
-      const right = header.length <= 256 && header.trim().toLowerCase() === signBody(SECRET, body);
+      // The oracle: a header within the length cap whose trimmed value is the digest, the prefix
+      // exactly `sha256=` and the hex in either case.
+      const right = header.length <= 256 && isDigest(header.trim(), signBody(SECRET, body));
+      if (header.length > 256 && isDigest(header.trim(), signBody(SECRET, body))) reached.add('right but too long');
       if (result.ok !== right) return `${outcome} for a header that is ${right ? 'right' : 'wrong'}`;
       if (!result.ok) {
         const error = result.error;
@@ -70,5 +81,5 @@ test('fuzz: verifySignature never throws, accepts exactly the right digest and n
     },
   });
   assert.equal(report.failure, undefined);
-  assert.deepEqual([...reached].sort(), ['malformed', 'mismatch', 'missing', 'ok']);
+  assert.deepEqual([...reached].sort(), ['malformed', 'mismatch', 'missing', 'ok', 'right but too long']);
 });
