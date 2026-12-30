@@ -52,6 +52,17 @@ describe('extractJson', () => {
       if (!result.ok) assert.equal(result.error.code, 'invalid_json');
     });
   }
+
+  // Found by the fuzz test (FC-039): the fence pattern backtracked quadratically on a fence
+  // followed by a long run of blanks and another character, about 5 s for this answer.
+  it('reads a fence line with a long run of blanks and a stray character in linear time', () => {
+    const text = `Sure:\n\`\`\`${' \t'.repeat(50_000)}:\n{"a":1}\n\`\`\`json\n{"a":2}\n\`\`\``;
+    const started = performance.now();
+    const result = extractJson(text);
+    const elapsedMs = performance.now() - started;
+    assert.deepEqual(result, { ok: true, value: { a: 2 } });
+    assert.ok(elapsedMs < 500, `took ${elapsedMs.toFixed(0)} ms`);
+  });
 });
 
 describe('completeJson', () => {
