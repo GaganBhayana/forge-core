@@ -42,7 +42,10 @@ const MAX_REPAIRS = 10;
 export const MAX_QUOTED_ANSWER_CHARS = 4_000;
 const MAX_QUOTED_ISSUES = 20;
 const MAX_PATH_CHARS = 200;
-const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})[ \t]*[\w+.-]*[ \t]*$/;
+// The info string is optional as a whole, so the two runs of blanks around it can never
+// both match the same blanks: `[ \t]*[\w+.-]*[ \t]*` backtracks quadratically on a fence
+// followed by a long run of blanks and any other character.
+const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})[ \t]*(?:[\w+.-]+[ \t]*)?$/;
 const FENCE_CLOSE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
 /** Stop reasons that mean the answer hit the output token limit (Anthropic, OpenAI). */
 const TOKEN_LIMIT_STOPS: ReadonlySet<string> = new Set(['max_tokens', 'length']);

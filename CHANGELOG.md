@@ -17,6 +17,7 @@ All notable changes to forge-core are listed here. The format follows [Keep a Ch
   - a plain key or flow value starting with `|` or `>` (`|a: 1`, `[>a]`), and a lone `-` or `?` in a flow collection (`[-]`), is a `syntax` error;
   - a tab between `-` and a nested mapping or list (`-\tb: c`) is `tab_indent`;
   - block scalars: keep chomping (`|+`, `>+`) with no content keeps one line break per empty line (`a: |+\n\n` is `"\n"`, it was `""`); a line holding a tab after the indentation is content, not an empty line; an empty line before the first content line that is indented more than it is `bad_indentation`; and a `---` or `...` line ends a block scalar at the root.
+- `llm`: `extractJson` (and so `completeJson`) reads a line that starts with a code fence in linear time. A fence followed by a long run of spaces or tabs and any character that cannot be in an info string (`` ```<50,000 blanks>: ``) backtracked quadratically, taking seconds; found by the new fuzz tests (FC-039), which also cover `readZip`, `verifySignature`, `parseWebhookEvent` and the schema validator.
 - `github`: `details.githubMessage` of an error now includes GitHub's `errors[].message` texts after the message (`Validation Failed: No commits between main and fix`), up to five, still cut to 200 characters.
 
 ## [0.4.0] - 2026-12-26
