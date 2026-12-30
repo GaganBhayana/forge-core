@@ -297,7 +297,7 @@ First the GitHub calls the products are waiting for (PLAN, Modules), then PLAN's
 - Acceptance: a fixed number of iterations runs inside `npm run check` in under 10 s; a test shows a planted throwing target is reported with a replayable seed; any bug found is fixed with its input as a table case.
 
 ### FC-039 Fuzz the zip reader, webhook parsing and schema
-- Status: todo
+- Status: review
 - Size: M
 - Depends on: FC-038, FC-032
 - Goal: run the FC-038 harness on `readZip`, webhook signature verification and event parsing, `extractJson` and the schema validator: expected failures are results, caps hold, and `__proto__` and deeply nested input are harmless.
