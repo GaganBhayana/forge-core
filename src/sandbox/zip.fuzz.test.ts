@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { crc32 } from 'node:zlib';
 import { fuzz, type FuzzCorpus } from '../../test/helpers/fuzz.ts';
-import { buildZip } from '../../test/helpers/zip.ts';
+import { buildZip, dataOffset, localRecord, type TestZipEntry } from '../../test/helpers/zip.ts';
 import type { ForgeError } from '../util/errors.ts';
 import { readZip, type ZipArchive, type ZipLimits, type ZipProblem } from './zip.ts';
 
@@ -14,12 +14,6 @@ const MARKER_PARTS = /QX|XZ|ZJ/;
 // Small caps, so that seeds and mutations cross each of them.
 const LIMITS: Required<ZipLimits> = { maxEntries: 8, maxEntryBytes: 4096, maxTotalBytes: 8192 };
 
-const PROBLEMS: ReadonlySet<ZipProblem> = new Set<ZipProblem>([
-  'missing-end-record', 'ambiguous-end-record', 'multi-disk', 'bad-zip64', 'truncated', 'bad-central-directory',
-  'encrypted', 'unsupported-method', 'bad-name', 'unsafe-name', 'duplicate-name', 'path-conflict', 'symlink',
-  'special-file', 'mode-mismatch', 'directory-with-data', 'header-mismatch', 'bad-data-descriptor',
-  'overlapping-entries', 'size-mismatch', 'bad-data', 'crc-mismatch',
-]);
 
 // The fuzzer mutates text, so archives travel as one code unit per byte; the low byte is kept.
 const asText = (bytes: Uint8Array): string => Buffer.from(bytes).toString('latin1');
@@ -30,6 +24,46 @@ function asBytes(text: string): Uint8Array {
 }
 
 const zeros = new Uint8Array(65_536);
+
+/** A copy of `zip` with the 16-bit value at `fromEnd` bytes before its end set to `value`. */
+function withUint16FromEnd(zip: Uint8Array, fromEnd: number, value: number): Uint8Array {
+  const copy = Buffer.from(zip);
+  copy.writeUInt16LE(value, copy.length - fromEnd);
+  return copy;
+}
+
+const overlapInner: TestZipEntry = { name: `inner${MARKER}`, data: 'inner' };
+const overlapOuter: TestZipEntry = { name: 'outer', data: localRecord(overlapInner) };
+const forgedEnd = Buffer.concat([Buffer.from('PK\x05\x06', 'latin1'), Buffer.alloc(16), Buffer.from([0, 0])]);
+
+// One small archive per refusal, so the run reaches every one of them under any FUZZ_SEED and
+// mutates around each; the zip.test.ts tables say why each is refused.
+const refusals: Record<ZipProblem, Uint8Array> = {
+  'missing-end-record': localRecord({ name: `${MARKER}.txt`, data: '1' }),
+  'ambiguous-end-record': buildZip([{ name: 'a', data: '1' }], { comment: forgedEnd }),
+  'multi-disk': buildZip([{ name: MARKER, data: '1', diskStart: 1 }]),
+  'bad-zip64': withUint16FromEnd(buildZip([{ name: MARKER, data: '1' }]), 12, 0xffff),
+  truncated: buildZip([{ name: MARKER, data: '1' }], { end: { centralOffset: 9_999 } }),
+  'bad-central-directory': buildZip([{ name: MARKER }, { name: 'b' }], { end: { entries: 1 } }),
+  encrypted: buildZip([{ name: MARKER, data: '1', flags: 0x0801 }]),
+  'unsupported-method': buildZip([{ name: MARKER, data: '1', method: 12 }]),
+  'bad-name': buildZip([{ name: Buffer.from(`${MARKER}\xff`, 'latin1'), data: 'x' }]),
+  'unsafe-name': buildZip([{ name: `../${MARKER}`, data: 'x' }]),
+  'duplicate-name': buildZip([{ name: `caf\u00e9${MARKER}`, data: '1' }, { name: `CAFE\u0301${MARKER}`, data: '2' }]),
+  'path-conflict': buildZip([{ name: MARKER, data: '1' }, { name: `${MARKER}/b`, data: '2' }]),
+  symlink: buildZip([{ name: `link${MARKER}`, data: '/etc/passwd', mode: 0o120777 }]),
+  'special-file': buildZip([{ name: `fifo${MARKER}`, mode: 0o010644 }]),
+  'mode-mismatch': buildZip([{ name: MARKER, mode: 0o040755 }]),
+  'directory-with-data': buildZip([{ name: `${MARKER}/`, data: 'x' }]),
+  'header-mismatch': buildZip([{ name: `${MARKER}.txt`, data: '1', local: { name: 'b.txt' } }]),
+  'bad-data-descriptor': buildZip([{ name: MARKER, data: 'x', descriptor: { crc: 5 } }]),
+  // The overlapping-files zip bomb: a second central record points inside the first entry's data.
+  'overlapping-entries': buildZip([overlapOuter, { ...overlapInner, centralOnlyAt: dataOffset(overlapOuter) }]),
+  'size-mismatch': buildZip([{ name: MARKER, data: 'abc', method: 8, size: 4 }]),
+  'bad-data': buildZip([{ name: MARKER, method: 8, raw: Buffer.from([0xff, 0xff, 0xff]), size: 3 }]),
+  'crc-mismatch': buildZip([{ name: MARKER, data: 'hello', crc: 0x12345678 }]),
+};
+const PROBLEMS: ReadonlySet<ZipProblem> = new Set(Object.keys(refusals) as ZipProblem[]);
 const seeds = [
   buildZip([
     { name: `${MARKER}/` },
@@ -48,6 +82,7 @@ const seeds = [
   buildZip(['p', 'q', 'r'].map((name) => ({ name, data: name.repeat(3000), method: 8 }))),
   // One entry more than the entry cap.
   buildZip(Array.from({ length: 9 }, (_, i) => ({ name: `f${i}` }))),
+  ...Object.values(refusals),
 ].map(asText);
 
 const corpus: FuzzCorpus = {
@@ -123,12 +158,6 @@ test('fuzz: readZip never throws, holds its caps, extracts only safe checked ent
   });
   assert.equal(report.failure, undefined);
   assert.ok(mutatedOk > 0, 'some mutated archive was read');
-  // Each cap, the zip bomb, damaged data and damaged structure were all reached.
-  for (const outcome of [
-    'ok', 'maxEntries', 'maxEntryBytes', 'maxTotalBytes', 'size-mismatch', 'bad-data', 'crc-mismatch', 'header-mismatch',
-    'bad-central-directory', 'missing-end-record', 'truncated', 'unsafe-name', 'bad-name', 'bad-zip64', 'bad-data-descriptor',
-    'encrypted', 'unsupported-method', 'symlink',
-  ]) {
-    assert.ok(reached.has(outcome), `no input reached ${outcome}; reached ${[...reached].sort().join(', ')}`);
-  }
+  // Every cap, the zip bomb and every refusal were reached, whatever FUZZ_SEED is.
+  assert.deepEqual([...reached].sort(), ['ok', 'maxEntries', 'maxEntryBytes', 'maxTotalBytes', ...PROBLEMS].sort());
 });
