@@ -1011,6 +1011,8 @@ describe('parseLinkHeader', () => {
     ['<https://a/2>; rel="next", <https://a/3>; rel="next"', { next: 'https://a/2' }],
     ['<https://a/p>; rel="__proto__"', JSON.parse('{"__proto__":"https://a/p"}') as Record<string, string>],
     ['<https://a/search?q=a,b&page=2>; rel="next"', { next: 'https://a/search?q=a,b&page=2' }],
+    // Found by the FC-044 fuzz test: a rel of only white space gave an empty "" key.
+    ['<https://a/1>; rel="\u2029", <https://a/2>; rel=" \u00a0 next "', { next: 'https://a/2' }],
   ];
   for (const [header, expected] of cases) {
     it(JSON.stringify(header), () => assert.deepEqual(parseLinkHeader(header), expected));

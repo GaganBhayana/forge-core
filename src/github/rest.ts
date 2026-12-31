@@ -1261,7 +1261,8 @@ export function parseLinkHeader(header: string): Record<string, string> {
     const rel = /(?:^|;)\s*rel\s*=\s*"?([^";,]+)"?/i.exec(match[2] ?? '');
     if (rel?.[1] === undefined) continue;
     for (const name of rel[1].trim().split(/\s+/)) {
-      if (!links.has(name)) links.set(name, match[1] ?? '');
+      // A rel of only white space (U+2029, say) trims to "", which names no relation.
+      if (name !== '' && !links.has(name)) links.set(name, match[1] ?? '');
     }
   }
   // fromEntries defines own properties, so a rel of "__proto__" stays a plain key.

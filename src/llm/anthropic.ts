@@ -30,15 +30,18 @@ export const ANTHROPIC_API_VERSION = '2023-06-01';
 
 const DEFAULT_BASE_URL = 'https://api.anthropic.com';
 
+// A count past MAX_SAFE_INTEGER is not a real usage, and would make the cost overflow.
+const tokenCount = number({ int: true, min: 0, max: Number.MAX_SAFE_INTEGER });
+
 const responseSchema = object({
   model: optional(string({ min: 1, max: 200 })),
   content: array(object({ type: string({ max: 64 }), text: optional(string()) })),
   stop_reason: optional(nullable(string())),
   usage: object({
-    input_tokens: number({ int: true, min: 0 }),
-    output_tokens: number({ int: true, min: 0 }),
-    cache_creation_input_tokens: optional(nullable(number({ int: true, min: 0 }))),
-    cache_read_input_tokens: optional(nullable(number({ int: true, min: 0 }))),
+    input_tokens: tokenCount,
+    output_tokens: tokenCount,
+    cache_creation_input_tokens: optional(nullable(tokenCount)),
+    cache_read_input_tokens: optional(nullable(tokenCount)),
   }),
 });
 
@@ -80,7 +83,7 @@ export function createAnthropicProvider(options: AnthropicProviderOptions): LlmP
       if (!sent.ok) return err(withoutKey(sent.error, apiKey, scrub));
       const response = sent.value;
       if (response.status < 200 || response.status >= 300) return err(errorFromResponse(response, clock.now(), scrub));
-      return readCompletion(response, model, price.value);
+      return readCompletion(response, model, price.value, scrub);
     },
   };
 }
@@ -99,17 +102,17 @@ function requestBody(model: string, request: CompletionRequest): Result<string, 
 }
 
 /** Decodes a 2xx answer into a {@link Completion}. */
-function readCompletion(response: HttpResponse, model: string, price: ModelPrice): Result<Completion, ForgeError> {
+function readCompletion(response: HttpResponse, model: string, price: ModelPrice, scrub: (text: string) => string): Result<Completion, ForgeError> {
   let json: unknown;
   try {
     json = JSON.parse(response.body);
   } catch {
-    return err(new ForgeError('UPSTREAM', 'Anthropic API answer is not JSON', { details: details(response) }));
+    return err(new ForgeError('UPSTREAM', 'Anthropic API answer is not JSON', { details: details(response, scrub) }));
   }
   const parsed = parse(responseSchema, json, { maxIssues: 5 });
   if (!parsed.ok) {
     return err(new ForgeError('UPSTREAM', 'Anthropic API answer has an unexpected shape', {
-      details: { ...details(response), issues: parsed.error.map((issue) => issue.message.slice(0, 200)) },
+      details: { ...details(response, scrub), issues: parsed.error.map((issue) => issue.message.slice(0, 200)) },
     }));
   }
   const { content, usage, stop_reason: stopReason } = parsed.value;
@@ -117,11 +120,16 @@ function readCompletion(response: HttpResponse, model: string, price: ModelPrice
   // Cache writes and reads are input too. They are priced at the standard input rate,
   // which the adapter never triggers on its own as it sends no cache_control.
   const inputTokens = usage.input_tokens + (usage.cache_creation_input_tokens ?? 0) + (usage.cache_read_input_tokens ?? 0);
+  if (!Number.isSafeInteger(inputTokens)) {
+    return err(new ForgeError('UPSTREAM', 'Anthropic API answer has an unexpected shape', {
+      details: { ...details(response, scrub), issues: ['usage: input token total is above Number.MAX_SAFE_INTEGER'] },
+    }));
+  }
   const totals = { inputTokens, outputTokens: usage.output_tokens };
   const reason = safeName(stopReason, /^[a-z_]{1,40}$/);
   return ok({
     text,
-    model: safeName(parsed.value.model, /^[\x21-\x7e]+$/) ?? model,
+    model: safeName(parsed.value.model, /^[\x21-\x7e]+$/, scrub) ?? model,
     usage: totals,
     costUsd: costOf(totals, price),
     ...(reason === undefined ? {} : { stopReason: reason }),
@@ -131,14 +139,14 @@ function readCompletion(response: HttpResponse, model: string, price: ModelPrice
 /** Maps a non-2xx answer to a `ForgeError` that names the status, the API's error type and its message, clipped and without the key. */
 function errorFromResponse(response: HttpResponse, nowMs: number, scrub: (text: string) => string): ForgeError {
   const { status } = response;
-  const info = { ...details(response), ...readApiError(response.body, scrub) };
+  const info = { ...details(response, scrub), ...readApiError(response.body, scrub) };
   // 529 means overloaded and maps to UPSTREAM like other 5xx.
   const retryAfterMs = retryAfter(response.headers['retry-after'], nowMs);
   return errorForStatus('Anthropic API', status, info, retryAfterMs);
 }
 
-function details(response: HttpResponse): { status: number; requestId?: string } {
-  return responseDetails(response, 'request-id');
+function details(response: HttpResponse, scrub: (text: string) => string): { status: number; requestId?: string } {
+  return responseDetails(response, 'request-id', scrub);
 }
 
 /** The `error.type` and `error.message` of an API error body, made safe for logs. */
