@@ -7,7 +7,7 @@
  * So a failure is replayed exactly by {@link fuzzInput} with the reported seed and iteration,
  * or by running the whole test again with `FUZZ_SEED=<seed>`.
  *
- * Targets are synchronous and deterministic. A target fails by throwing or by returning a string
+ * Targets are deterministic, and synchronous unless run with {@link runFuzzAsync}. A target fails by throwing or by returning a string
  * that says which invariant broke; a call slower than `timeLimitMs` also fails. Slow calls cannot be
  * interrupted, so the time is measured after the call returns. A slow call is timed again up to
  * {@link SLOW_TRIES} times in all and fails only if every try is over the limit, so a one-off pause
@@ -26,6 +26,9 @@ export interface FuzzCorpus {
 
 /** A target returns nothing (or `undefined`) when every invariant holds, or a description of the one that broke. */
 export type FuzzTarget = (input: string) => string | undefined | void;
+
+/** A {@link FuzzTarget} that returns a promise, for code behind an async interface such as an HTTP client. */
+export type AsyncFuzzTarget = (input: string) => Promise<string | undefined | void>;
 
 /** Options for {@link runFuzz} and {@link fuzz}. */
 export interface FuzzOptions extends FuzzCorpus {
@@ -218,8 +221,19 @@ export function fuzzInput(corpus: FuzzCorpus, seed: number, iteration: number): 
   return inputFor(toCorpus(corpus), checkSeed(seed), iteration);
 }
 
-/** Runs the target over `iterations` inputs and stops at the first failure. Never throws for a failing target. */
-export function runFuzz(options: FuzzOptions): FuzzReport {
+/** Options for {@link runFuzzAsync} and {@link fuzzAsync}: {@link FuzzOptions} with an async target. */
+export interface AsyncFuzzOptions extends Omit<FuzzOptions, 'target'> {
+  readonly target: AsyncFuzzTarget;
+}
+
+interface Run {
+  readonly corpus: Corpus;
+  readonly seed: number;
+  readonly timeLimitMs: number;
+  readonly clock: () => number;
+}
+
+function startRun(options: Omit<FuzzOptions, 'target'>): Run {
   const corpus = toCorpus(options);
   const seed = checkSeed(options.seed ?? DEFAULT_FUZZ_SEED);
   const timeLimitMs = options.timeLimitMs ?? 1000;
@@ -227,33 +241,82 @@ export function runFuzz(options: FuzzOptions): FuzzReport {
     throw new RangeError(`iterations must be a positive integer, got ${options.iterations}`);
   }
   if (!(timeLimitMs > 0)) throw new RangeError(`timeLimitMs must be positive, got ${timeLimitMs}`);
-  const clock = options.clock ?? (() => performance.now());
+  return { corpus, seed, timeLimitMs, clock: options.clock ?? (() => performance.now()) };
+}
+
+type Outcome = { readonly kind?: FuzzFailure['kind']; readonly message: string };
+
+function returned(broken: string | undefined | void): Outcome {
+  return typeof broken === 'string' ? { kind: 'invariant', message: broken } : { message: '' };
+}
+
+function thrown(caught: unknown): Outcome {
+  return { kind: 'throw', message: caught instanceof Error ? `${caught.name}: ${caught.message}` : `non-error thrown: ${String(caught)}` };
+}
+
+function slow(elapsedMs: number, timeLimitMs: number): Outcome {
+  return { kind: 'slow', message: `took ${elapsedMs.toFixed(1)} ms or more on each of ${SLOW_TRIES} tries, limit ${timeLimitMs} ms` };
+}
+
+/** Runs the target over `iterations` inputs and stops at the first failure. Never throws for a failing target. */
+export function runFuzz(options: FuzzOptions): FuzzReport {
+  const run = startRun(options);
+  const { corpus, seed, timeLimitMs, clock } = run;
   const started = clock();
   for (let iteration = 0; iteration < options.iterations; iteration++) {
     const input = inputFor(corpus, seed, iteration);
     const before = clock();
-    let kind: FuzzFailure['kind'] | undefined;
-    let message = '';
+    let outcome: Outcome;
     try {
-      const broken = options.target(input);
-      if (typeof broken === 'string') [kind, message] = ['invariant', broken];
+      outcome = returned(options.target(input));
     } catch (caught) {
-      kind = 'throw';
-      message = caught instanceof Error ? `${caught.name}: ${caught.message}` : `non-error thrown: ${String(caught)}`;
+      outcome = thrown(caught);
     }
     let elapsedMs = clock() - before;
-    if (kind === undefined && elapsedMs > timeLimitMs) {
+    if (outcome.kind === undefined && elapsedMs > timeLimitMs) {
       elapsedMs = fastestRetry(options.target, input, clock, elapsedMs, timeLimitMs);
-      if (elapsedMs > timeLimitMs) {
-        [kind, message] = ['slow', `took ${elapsedMs.toFixed(1)} ms or more on each of ${SLOW_TRIES} tries, limit ${timeLimitMs} ms`];
-      }
+      if (elapsedMs > timeLimitMs) outcome = slow(elapsedMs, timeLimitMs);
     }
-    if (kind !== undefined) {
-      const failure: FuzzFailure = { name: options.name, seed, iteration, kind, message, input, elapsedMs };
-      return { name: options.name, seed, iterations: iteration + 1, elapsedMs: clock() - started, failure };
-    }
+    if (outcome.kind !== undefined) return failed(options.name, run, started, { iteration, input, elapsedMs, ...outcome, kind: outcome.kind });
   }
   return { name: options.name, seed, iterations: options.iterations, elapsedMs: clock() - started };
+}
+
+/**
+ * {@link runFuzz} for an async target: each call is awaited before the next starts, so inputs
+ * and replay are the same as for a synchronous target. The time limit covers the awaited call.
+ */
+export async function runFuzzAsync(options: AsyncFuzzOptions): Promise<FuzzReport> {
+  const run = startRun(options);
+  const { corpus, seed, timeLimitMs, clock } = run;
+  const started = clock();
+  for (let iteration = 0; iteration < options.iterations; iteration++) {
+    const input = inputFor(corpus, seed, iteration);
+    const before = clock();
+    let outcome: Outcome;
+    try {
+      outcome = returned(await options.target(input));
+    } catch (caught) {
+      outcome = thrown(caught);
+    }
+    let elapsedMs = clock() - before;
+    if (outcome.kind === undefined && elapsedMs > timeLimitMs) {
+      elapsedMs = await fastestRetryAsync(options.target, input, clock, elapsedMs, timeLimitMs);
+      if (elapsedMs > timeLimitMs) outcome = slow(elapsedMs, timeLimitMs);
+    }
+    if (outcome.kind !== undefined) return failed(options.name, run, started, { iteration, input, elapsedMs, ...outcome, kind: outcome.kind });
+  }
+  return { name: options.name, seed, iterations: options.iterations, elapsedMs: clock() - started };
+}
+
+function failed(
+  name: string,
+  run: Run,
+  started: number,
+  found: Pick<FuzzFailure, 'iteration' | 'kind' | 'message' | 'input' | 'elapsedMs'>,
+): FuzzReport {
+  const failure: FuzzFailure = { name, seed: run.seed, ...found };
+  return { name, seed: run.seed, iterations: found.iteration + 1, elapsedMs: run.clock() - started, failure };
 }
 
 /** Times `target(input)` again until a try is within the limit or {@link SLOW_TRIES} tries are done; returns the fastest. */
@@ -265,6 +328,21 @@ function fastestRetry(target: FuzzTarget, input: string, clock: () => number, fi
       target(input);
     } catch {
       // The first try already passed; a deterministic target cannot fail now, and only the time matters here.
+    }
+    fastest = Math.min(fastest, clock() - before);
+  }
+  return fastest;
+}
+
+/** {@link fastestRetry} for an async target. */
+async function fastestRetryAsync(target: AsyncFuzzTarget, input: string, clock: () => number, first: number, timeLimitMs: number): Promise<number> {
+  let fastest = first;
+  for (let attempt = 1; attempt < SLOW_TRIES && fastest > timeLimitMs; attempt++) {
+    const before = clock();
+    try {
+      await target(input);
+    } catch {
+      // As in fastestRetry: only the time matters here.
     }
     fastest = Math.min(fastest, clock() - before);
   }
@@ -320,6 +398,13 @@ export function seedFromEnv(fallback: number = DEFAULT_FUZZ_SEED): number {
  */
 export function fuzz(options: FuzzOptions): FuzzReport {
   const report = runFuzz({ ...options, seed: seedFromEnv(options.seed) });
+  if (report.failure) throw new Error(formatFuzzFailure(report.failure));
+  return report;
+}
+
+/** {@link fuzz} for an async target, built on {@link runFuzzAsync}. */
+export async function fuzzAsync(options: AsyncFuzzOptions): Promise<FuzzReport> {
+  const report = await runFuzzAsync({ ...options, seed: seedFromEnv(options.seed) });
   if (report.failure) throw new Error(formatFuzzFailure(report.failure));
   return report;
 }

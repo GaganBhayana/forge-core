@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { formatFuzzFailure, fuzz, fuzzInput, runFuzz, seedFromEnv, type FuzzCorpus, type FuzzFailure } from './fuzz.ts';
+import { formatFuzzFailure, fuzz, fuzzAsync, fuzzInput, runFuzz, runFuzzAsync, seedFromEnv, type FuzzCorpus, type FuzzFailure } from './fuzz.ts';
 
 const corpus: FuzzCorpus = { seeds: ['key: value', '- [a, b]'], tokens: ['BOOM'], maxLength: 512 };
 
@@ -182,4 +182,47 @@ test('formatted failures escape the message and name too, and never cut an escap
     const head = shown.split('…')[0] as string;
     assert.match(head, /^"x*(?:\\u00e9)+$/, `pad ${pad}: ${head.slice(-12)}`);
   }
+});
+
+test('an async target gets the same inputs, and a planted rejection replays', async () => {
+  const seen: string[] = [];
+  await runFuzzAsync({ ...corpus, name: 'collect', iterations: 300, seed: 99, target: async (input) => void seen.push(input) });
+  assert.deepEqual(seen, inputsOf(99, 300));
+
+  const target = async (input: string): Promise<void> => {
+    await Promise.resolve();
+    if (input.includes('BOOM')) throw new TypeError('planted async bug');
+  };
+  const report = await runFuzzAsync({ ...corpus, name: 'planted', iterations: 5000, seed: 2026, target });
+  const sync = runFuzz({ ...corpus, name: 'planted', iterations: 5000, seed: 2026, target: (input) => {
+    if (input.includes('BOOM')) throw new TypeError('planted async bug');
+  } });
+  assert.equal(report.failure?.kind, 'throw');
+  assert.equal(report.failure?.message, 'TypeError: planted async bug');
+  assert.equal(report.failure?.iteration, sync.failure?.iteration);
+  assert.equal(fuzzInput(corpus, 2026, report.failure?.iteration ?? -1), report.failure?.input);
+  await assert.rejects(fuzzAsync({ ...corpus, name: 'planted', iterations: 5000, seed: 2026, target }), /fuzz target "planted" failed \(throw\)/);
+});
+
+test('an async target fails on a returned description and on a call slow on every try', async () => {
+  const broken = await runFuzzAsync({ ...corpus, name: 'invariant', iterations: 10, target: async (input) => (input.startsWith('-') ? 'dash' : undefined) });
+  assert.deepEqual([broken.failure?.kind, broken.failure?.message, broken.failure?.iteration], ['invariant', 'dash', 1]);
+  let now = 0;
+  let calls = 0;
+  const slow = await runFuzzAsync({
+    ...corpus,
+    name: 'slow',
+    iterations: 5,
+    timeLimitMs: 20,
+    clock: () => now,
+    target: async (input) => {
+      if (input !== corpus.seeds[1]) return;
+      calls++;
+      now += 30;
+    },
+  });
+  assert.equal(slow.failure?.kind, 'slow');
+  assert.equal(calls, 3, 'timed on all three tries');
+  assert.equal((await fuzzAsync({ ...corpus, name: 'clean', iterations: 20, target: async () => undefined })).iterations, 20);
+  await assert.rejects(runFuzzAsync({ ...corpus, name: 'x', iterations: 0, target: async () => undefined }), RangeError);
 });
