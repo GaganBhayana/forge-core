@@ -277,3 +277,11 @@ test('toSarif does not modify the report', () => {
   toSarif(sample);
   assert.deepEqual(sample, copy);
 });
+
+test('a rule helpUri is the same on every call, even once the renderer is optimised', () => {
+  // See the matching markdown test: `URL.canParse` changes its answer for `https://á.` once optimised.
+  const log = report([finding({ links: [{ label: 'docs', url: 'https://\u00e1.' }] })]);
+  const uris = new Set<string | undefined>();
+  for (let i = 0; i < 20_000; i++) uris.add(toSarif(log).runs[0]?.tool.driver.rules[0]?.helpUri);
+  assert.deepEqual([...uris], ['https://xn--1ca./']);
+});

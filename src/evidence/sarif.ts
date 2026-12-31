@@ -1,4 +1,5 @@
 import { sortFindings, severityRank, type EvidenceSpan, type Finding, type Report, type ReportSubject, type Severity } from './model.ts';
+import { httpHref } from './url.ts';
 
 /** The SARIF version this renderer writes. */
 export const SARIF_VERSION = '2.1.0';
@@ -144,7 +145,7 @@ function buildRules(sorted: readonly Finding[]): SarifRule[] {
   return [...byId].map(([id, group]) => {
     const first = group[0] as Finding;
     const worst = group.reduce((a, b) => (severityRank(b.severity) > severityRank(a.severity) ? b : a));
-    const helpUri = group.flatMap((f) => f.links).map((link) => httpUrl(link.url)).find((url) => url !== undefined);
+    const helpUri = group.flatMap((f) => f.links).map((link) => httpHref(link.url)).find((url) => url !== undefined);
     return {
       id,
       shortDescription: { text: first.title },
@@ -204,10 +205,4 @@ const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[
 /** SARIF §3.11.5: literal `{` and `}` in a message are written as `{{` and `}}`. */
 function escapePlaceholders(text: string): string {
   return text.replace(/[{}]/g, (brace) => brace + brace);
-}
-
-function httpUrl(url: string): string | undefined {
-  if (!URL.canParse(url)) return undefined;
-  const parsed = new URL(url);
-  return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.href : undefined;
 }

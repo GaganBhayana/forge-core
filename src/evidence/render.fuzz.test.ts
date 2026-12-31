@@ -58,8 +58,13 @@ const ENTITY = /^&(?:amp|lt|gt|quot|#8203);/;
 
 /** The link target renderMarkdown may write for `url`, or undefined when it must write plain text. */
 function expectedHref(url: string | undefined): string | undefined {
-  if (url === undefined || !URL.canParse(url)) return undefined;
-  const parsed = new URL(url);
+  // Not URL.canParse: once optimised, Node 22's answer can differ from new URL's (see url.ts).
+  let parsed: URL;
+  try {
+    parsed = new URL(url ?? '');
+  } catch {
+    return undefined;
+  }
   return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.href.replace(/>/g, '%3E').replace(/\\/g, '%5C') : undefined;
 }
 
