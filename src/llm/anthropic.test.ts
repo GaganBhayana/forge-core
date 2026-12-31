@@ -197,6 +197,48 @@ describe('createAnthropicProvider', () => {
     }
   });
 
+  it('drops a request id or model name that quotes the key (FC-044 fuzz finds)', async () => {
+    const echo = { 'request-id': KEY };
+    const { llm } = provider([
+      { status: 503, headers: echo, body: '{}' },
+      { status: 200, headers: echo, body: 'not json' },
+      jsonResponse(200, { model: KEY, content: [{ type: 'text', text: 'hi' }], usage: { input_tokens: 1, output_tokens: 1 } }, echo),
+    ]);
+    for (let i = 0; i < 2; i++) {
+      const failed = await llm.complete(request);
+      assert.ok(!failed.ok);
+      assert.equal(failed.error.details['requestId'], undefined);
+      assertNoKey(failed.error);
+    }
+    const answered = await llm.complete(request);
+    assert.ok(answered.ok);
+    assert.equal(answered.value.model, 'claude-sonnet-5-5');
+  });
+
+  it('ignores a retry-after too large for a number and rejects usage past MAX_SAFE_INTEGER (FC-044 fuzz finds)', async () => {
+    const limited = fixture('anthropic-error-429');
+    const usage = (extra: Record<string, number>) => jsonResponse(200, { content: [], usage: { input_tokens: 1, output_tokens: 1, ...extra } });
+    const { llm } = provider([
+      { ...limited, headers: { ...limited.headers, 'retry-after': '9'.repeat(400) } },
+      usage({ input_tokens: 2 ** 53 }),
+      usage({ input_tokens: 9e15, cache_read_input_tokens: 9e15 }),
+      usage({ input_tokens: 2 ** 53 - 1 }),
+    ]);
+    const limitedResult = await llm.complete(request);
+    assert.ok(!limitedResult.ok);
+    assert.equal(limitedResult.error.code, 'RATE_LIMITED');
+    assert.equal(limitedResult.error.retryAfterMs, undefined);
+    for (let i = 0; i < 2; i++) {
+      const huge = await llm.complete(request);
+      assert.ok(!huge.ok);
+      assert.equal(huge.error.code, 'UPSTREAM');
+      assert.equal(huge.error.message, 'Anthropic API answer has an unexpected shape');
+    }
+    const largest = await llm.complete(request);
+    assert.ok(largest.ok);
+    assert.ok(Number.isFinite(largest.value.costUsd));
+  });
+
   it('drops a cause that quotes the key, even when the message and details are clean', async () => {
     const wrapped = new ForgeError('UPSTREAM', 'request failed', {
       details: { attempt: 1 },

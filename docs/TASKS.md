@@ -304,7 +304,7 @@ First the GitHub calls the products are waiting for (PLAN, Modules), then PLAN's
 - Acceptance: one fuzz test per target inside `npm run check`, and a table case for every bug found.
 
 ### FC-044 Fuzz the evidence renderers, Link headers and model responses
-- Status: todo
+- Status: done (PR #50)
 - Size: M
 - Depends on: FC-038, FC-005, FC-006, FC-022, FC-023
 - Goal: run the FC-038 harness on the remaining code that reads untrusted text: `parseReport` followed by `renderMarkdown` and `renderSarif`, `parseLinkHeader`, and the Anthropic and OpenAI-compatible providers fed mutated answers through the fake HTTP client. Invariants: nothing throws; Markdown rendered from any report text adds no raw HTML, links, mentions or table cells (the promise in `renderMarkdown`'s TSDoc); SARIF output always parses with `JSON.parse`; `parseLinkHeader` returns only URLs that appear in the header; a malformed model answer is an `UPSTREAM` result, and its error message never quotes the answer beyond the documented cut or contains the API key.

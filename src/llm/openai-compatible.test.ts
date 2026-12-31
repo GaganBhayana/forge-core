@@ -333,6 +333,43 @@ describe('createOpenAiCompatibleProvider', () => {
     assertNoKey(fifth.error);
   });
 
+  it('drops a request id or model name that quotes the key (FC-044 fuzz finds)', async () => {
+    const echo = { 'x-request-id': KEY };
+    const { llm } = provider([
+      { status: 503, headers: echo, body: '{}' },
+      { status: 200, headers: echo, body: 'not json' },
+      jsonResponse(200, { model: KEY, choices: [{ message: { content: 'hi' } }], usage: { prompt_tokens: 1, completion_tokens: 1 } }, echo),
+    ]);
+    for (let i = 0; i < 2; i++) {
+      const failed = await llm.complete(request);
+      assert.ok(!failed.ok);
+      assert.equal(failed.error.details['requestId'], undefined);
+      assertNoKey(failed.error);
+    }
+    const answered = await llm.complete(request);
+    assert.ok(answered.ok);
+    assert.equal(answered.value.model, 'gpt-4.1-mini');
+  });
+
+  it('ignores a retry-after too large for a number and rejects usage past MAX_SAFE_INTEGER (FC-044 fuzz finds)', async () => {
+    const limited = fixture('openai-error-429');
+    const { llm } = provider([
+      { ...limited, headers: { ...limited.headers, 'retry-after': '9'.repeat(400) } },
+      jsonResponse(200, { choices: [], usage: { prompt_tokens: 1e308, completion_tokens: 1e308 } }),
+      jsonResponse(200, { choices: [], usage: { prompt_tokens: 2 ** 53 - 1, completion_tokens: 2 ** 53 - 1 } }),
+    ]);
+    const limitedResult = await llm.complete(request);
+    assert.ok(!limitedResult.ok);
+    assert.equal(limitedResult.error.code, 'RATE_LIMITED');
+    assert.equal(limitedResult.error.retryAfterMs, undefined);
+    const huge = await llm.complete(request);
+    assert.ok(!huge.ok);
+    assert.equal(huge.error.code, 'UPSTREAM');
+    const largest = await llm.complete(request);
+    assert.ok(largest.ok);
+    assert.ok(Number.isFinite(largest.value.costUsd));
+  });
+
   it('passes transport errors through unchanged', async () => {
     const timeout = new ForgeError('TIMEOUT', 'POST https://api.openai.com/v1/chat/completions: no response within 30000 ms');
     const { llm } = provider([timeout]);

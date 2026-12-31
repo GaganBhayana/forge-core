@@ -75,18 +75,18 @@ export function cleanApiMessage(message: string, scrub: (text: string) => string
   return scrub(message.replace(CONTROL, ' ')).slice(0, MAX_API_MESSAGE);
 }
 
-/** A model name or stop reason from the API, or `undefined` when it does not look like one. */
-export function safeName(value: unknown, pattern: RegExp): string | undefined {
-  return typeof value === 'string' && pattern.test(value) ? value : undefined;
+/**
+ * A model name or stop reason from the API, or `undefined` when it does not look like one or,
+ * given `scrub`, when it quotes the key or another secret (a server or gateway that echoes it).
+ */
+export function safeName(value: unknown, pattern: RegExp, scrub?: (text: string) => string): string | undefined {
+  return typeof value === 'string' && pattern.test(value) && (scrub === undefined || scrub(value) === value) ? value : undefined;
 }
 
-/** The response status plus the request ID from `header`, when it looks like one. */
-export function responseDetails(response: HttpResponse, header: string): { status: number; requestId?: string } {
-  const requestId = response.headers[header];
-  return {
-    status: response.status,
-    ...(requestId !== undefined && /^[\w-]{1,128}$/.test(requestId) ? { requestId } : {}),
-  };
+/** The response status plus the request ID from `header`, when it looks like one and quotes no secret. */
+export function responseDetails(response: HttpResponse, header: string, scrub: (text: string) => string): { status: number; requestId?: string } {
+  const requestId = safeName(response.headers[header], /^[\w-]{1,128}$/, scrub);
+  return { status: response.status, ...(requestId === undefined ? {} : { requestId }) };
 }
 
 /**
@@ -110,11 +110,15 @@ export function errorForStatus(
   return new ForgeError('UPSTREAM', message, { details, ...hint });
 }
 
-/** Milliseconds from a `retry-after` header holding seconds or an HTTP date. */
+/** Milliseconds from a `retry-after` header holding seconds or an HTTP date; `undefined` when it holds neither or overflows. */
 export function retryAfter(header: string | undefined, nowMs: number): number | undefined {
   const value = header?.trim();
   if (value === undefined || value === '') return undefined;
-  if (/^\d+(?:\.\d+)?$/.test(value)) return Math.round(Number(value) * 1000);
+  if (/^\d+(?:\.\d+)?$/.test(value)) {
+    // A number too large for a double (hundreds of digits) is no hint, not an infinite wait.
+    const ms = Math.round(Number(value) * 1000);
+    return Number.isFinite(ms) ? ms : undefined;
+  }
   const date = Date.parse(value);
   return Number.isFinite(date) ? Math.max(0, date - nowMs) : undefined;
 }

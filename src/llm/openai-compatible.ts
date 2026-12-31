@@ -51,8 +51,9 @@ const responseSchema = object({
     finish_reason: optional(nullable(string())),
   })),
   usage: object({
-    prompt_tokens: number({ int: true, min: 0 }),
-    completion_tokens: number({ int: true, min: 0 }),
+    // A count past MAX_SAFE_INTEGER is not a real usage, and would make the cost overflow.
+    prompt_tokens: number({ int: true, min: 0, max: Number.MAX_SAFE_INTEGER }),
+    completion_tokens: number({ int: true, min: 0, max: Number.MAX_SAFE_INTEGER }),
   }),
 });
 
@@ -107,7 +108,7 @@ export function createOpenAiCompatibleProvider(options: OpenAiCompatibleProvider
       if (!sent.ok) return err(withoutKey(sent.error, apiKey, scrub));
       const response = sent.value;
       if (response.status < 200 || response.status >= 300) return err(errorFromResponse(response, clock.now(), scrub));
-      return readCompletion(response, model, price.value);
+      return readCompletion(response, model, price.value, scrub);
     },
   };
 }
@@ -129,17 +130,17 @@ function requestBody(model: string, maxTokensField: MaxTokensField, request: Com
 }
 
 /** Decodes a 2xx answer into a {@link Completion}. */
-function readCompletion(response: HttpResponse, model: string, price: ModelPrice): Result<Completion, ForgeError> {
+function readCompletion(response: HttpResponse, model: string, price: ModelPrice, scrub: (text: string) => string): Result<Completion, ForgeError> {
   let json: unknown;
   try {
     json = JSON.parse(response.body);
   } catch {
-    return err(new ForgeError('UPSTREAM', `${API} answer is not JSON`, { details: details(response) }));
+    return err(new ForgeError('UPSTREAM', `${API} answer is not JSON`, { details: details(response, scrub) }));
   }
   const parsed = parse(responseSchema, json, { maxIssues: 5 });
   if (!parsed.ok) {
     return err(new ForgeError('UPSTREAM', `${API} answer has an unexpected shape`, {
-      details: { ...details(response), issues: parsed.error.map((issue) => issue.message.slice(0, 200)) },
+      details: { ...details(response, scrub), issues: parsed.error.map((issue) => issue.message.slice(0, 200)) },
     }));
   }
   const { choices, usage } = parsed.value;
@@ -149,7 +150,7 @@ function readCompletion(response: HttpResponse, model: string, price: ModelPrice
   const content = contentText(raw);
   if (content === undefined) {
     return err(new ForgeError('UPSTREAM', `${API} answer has an unexpected shape`, {
-      details: { ...details(response), issues: ['choices[0].message.content: expected a string or an array of content parts'] },
+      details: { ...details(response, scrub), issues: ['choices[0].message.content: expected a string or an array of content parts'] },
     }));
   }
   const refused = typeof message?.refusal === 'string' && message.refusal !== '' && content === '';
@@ -158,7 +159,7 @@ function readCompletion(response: HttpResponse, model: string, price: ModelPrice
   const totals = { inputTokens: usage.prompt_tokens, outputTokens: usage.completion_tokens };
   return ok({
     text: content,
-    model: safeName(parsed.value.model, /^[\x21-\x7e]+$/) ?? model,
+    model: safeName(parsed.value.model, /^[\x21-\x7e]+$/, scrub) ?? model,
     usage: totals,
     costUsd: costOf(totals, price),
     ...(reason === undefined ? {} : { stopReason: reason }),
@@ -180,7 +181,7 @@ function contentText(content: unknown): string | undefined {
 
 /** Maps a non-2xx answer to a `ForgeError` that names the status, the API's error type and code and its message, clipped and without the key. */
 function errorFromResponse(response: HttpResponse, nowMs: number, scrub: (text: string) => string): ForgeError {
-  const info = { ...details(response), ...readApiError(response.body, scrub) };
+  const info = { ...details(response, scrub), ...readApiError(response.body, scrub) };
   if (response.status === 429 && (info.errorType === QUOTA || info.errorCode === QUOTA)) {
     // OpenAI answers 429 when the account is out of credit: retrying cannot help, so it is not RATE_LIMITED.
     return new ForgeError('UNAUTHORIZED', `${API} returned 429 (${QUOTA})`, { details: info });
@@ -191,8 +192,8 @@ function errorFromResponse(response: HttpResponse, nowMs: number, scrub: (text: 
   return errorForStatus(API, response.status, info, retryAfterMs);
 }
 
-function details(response: HttpResponse): { status: number; requestId?: string } {
-  return responseDetails(response, 'x-request-id');
+function details(response: HttpResponse, scrub: (text: string) => string): { status: number; requestId?: string } {
+  return responseDetails(response, 'x-request-id', scrub);
 }
 
 /**
@@ -215,10 +216,7 @@ function readApiError(body: string, scrub: (text: string) => string): { errorTyp
   else if (outer.object === 'error') source = parsed;
   else return {};
   // A name that quotes the key, or anything that looks like a secret, is dropped rather than scrubbed.
-  const name = (value: unknown) => {
-    const found = safeName(value, NAME_PATTERN);
-    return found !== undefined && scrub(found) === found ? found : undefined;
-  };
+  const name = (value: unknown) => safeName(value, NAME_PATTERN, scrub);
   const errorType = name(source.type);
   const errorCode = name(source.code);
   return {

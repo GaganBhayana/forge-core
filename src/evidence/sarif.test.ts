@@ -249,6 +249,9 @@ test('artifactUri makes a relative URI reference from a path', () => {
   assert.equal(artifactUri('//evil.com/x'), 'evil.com/x');
   assert.equal(artifactUri('\\\\server\\share\\x'), 'server/share/x');
   assert.equal(artifactUri('a//b/./c/'), 'a/b/c');
+  // Found by the FC-044 fuzz test: encodeURIComponent throws URIError on a lone surrogate.
+  assert.equal(artifactUri('a\ud800b/c\udc00.ts'), 'a%EF%BF%BDb/c%EF%BF%BD.ts');
+  assert.equal(artifactUri('\u{1f600}.ts'), '%F0%9F%98%80.ts');
   // Every output must parse as a URL relative to a base, staying a path under it.
   const cases: [string, string][] = [
     ['a b/c', 'a b/c'],
@@ -273,4 +276,12 @@ test('toSarif does not modify the report', () => {
   const copy = structuredClone(sample);
   toSarif(sample);
   assert.deepEqual(sample, copy);
+});
+
+test('a rule helpUri is the same on every call, even once the renderer is optimised', () => {
+  // See the matching markdown test: `URL.canParse` changes its answer for `https://á.` once optimised.
+  const log = report([finding({ links: [{ label: 'docs', url: 'https://\u00e1.' }] })]);
+  const uris = new Set<string | undefined>();
+  for (let i = 0; i < 20_000; i++) uris.add(toSarif(log).runs[0]?.tool.driver.rules[0]?.helpUri);
+  assert.deepEqual([...uris], ['https://xn--1ca./']);
 });

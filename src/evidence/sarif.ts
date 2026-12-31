@@ -1,4 +1,5 @@
 import { sortFindings, severityRank, type EvidenceSpan, type Finding, type Report, type ReportSubject, type Severity } from './model.ts';
+import { httpHref } from './url.ts';
 
 /** The SARIF version this renderer writes. */
 export const SARIF_VERSION = '2.1.0';
@@ -144,7 +145,7 @@ function buildRules(sorted: readonly Finding[]): SarifRule[] {
   return [...byId].map(([id, group]) => {
     const first = group[0] as Finding;
     const worst = group.reduce((a, b) => (severityRank(b.severity) > severityRank(a.severity) ? b : a));
-    const helpUri = group.flatMap((f) => f.links).map((link) => httpUrl(link.url)).find((url) => url !== undefined);
+    const helpUri = group.flatMap((f) => f.links).map((link) => httpHref(link.url)).find((url) => url !== undefined);
     return {
       id,
       shortDescription: { text: first.title },
@@ -186,9 +187,11 @@ function toLocation(span: EvidenceSpan): SarifLocation {
  * backslashes become `/`, empty and `.` segments are dropped (so a leading `/`,
  * `//` or `./` cannot make an absolute-path or network-path reference), and each
  * segment is percent-encoded so spaces, `#`, `?` and `%` cannot change the URI's meaning.
+ * A lone surrogate, which has no UTF-8 encoding, becomes U+FFFD (`%EF%BF%BD`).
  */
 export function artifactUri(file: string): string {
   return file
+    .replace(LONE_SURROGATE, '\ufffd')
     .replace(/\\/g, '/')
     .split('/')
     .filter((segment) => segment !== '' && segment !== '.')
@@ -196,13 +199,10 @@ export function artifactUri(file: string): string {
     .join('/');
 }
 
+/** A high surrogate not followed by a low one, or a low surrogate not after a high one. */
+const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+
 /** SARIF §3.11.5: literal `{` and `}` in a message are written as `{{` and `}}`. */
 function escapePlaceholders(text: string): string {
   return text.replace(/[{}]/g, (brace) => brace + brace);
-}
-
-function httpUrl(url: string): string | undefined {
-  if (!URL.canParse(url)) return undefined;
-  const parsed = new URL(url);
-  return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.href : undefined;
 }

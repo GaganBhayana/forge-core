@@ -192,3 +192,28 @@ test('only http(s) links become Markdown links', () => {
   assert.ok(body.includes('- [odd](<https://example.com/a%20b%3Ec>)'));
   assert.ok(!body.includes('javascript:'));
 });
+
+test('a backslash in a link URL is encoded so it cannot escape the closing >', () => {
+  // Found by the FC-044 fuzz test: WHATWG URLs keep `\\` in a query or fragment, and `\\>` does not end a `<...>` destination.
+  const body = renderMarkdown({
+    ...sample,
+    subject: { kind: 'package', name: 'left-pad', url: 'https://example.com/?q=a\\' },
+    findings: [finding({ links: [{ label: 'docs', url: 'https://example.com/p#frag\\' }] })],
+  });
+  assert.ok(body.includes('for package [left-pad](<https://example.com/?q=a%5C>).'), body);
+  assert.ok(body.includes('- [docs](<https://example.com/p#frag%5C>)'), body);
+  assert.ok(!/\\>\)/.test(body));
+});
+
+test('a link renders the same on every call, even once the renderer is optimised', () => {
+  // Found while reviewing FC-044: in Node 22, `URL.canParse` answers false for some non-ASCII hosts
+  // that `new URL` accepts once V8 optimises its caller (after a few thousand calls), so the same
+  // report gave a link on early calls and plain text later.
+  const report: Report = { ...sample, subject: { kind: 'package', name: 'x', url: 'http://x.ex\u00e1..' }, findings: [finding({ links: [{ label: 'l', url: 'https://\u00e1.' }] })] };
+  const bodies = new Set<string>();
+  for (let i = 0; i < 20_000; i++) bodies.add(renderMarkdown(report));
+  assert.equal(bodies.size, 1);
+  const [body = ''] = bodies;
+  assert.ok(body.includes('for package [x](<http://x.xn--ex-nia../>).'), body);
+  assert.ok(body.includes('- [l](<https://xn--1ca./>)'), body);
+});
