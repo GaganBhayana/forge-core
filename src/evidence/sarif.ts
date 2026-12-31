@@ -186,15 +186,20 @@ function toLocation(span: EvidenceSpan): SarifLocation {
  * backslashes become `/`, empty and `.` segments are dropped (so a leading `/`,
  * `//` or `./` cannot make an absolute-path or network-path reference), and each
  * segment is percent-encoded so spaces, `#`, `?` and `%` cannot change the URI's meaning.
+ * A lone surrogate, which has no UTF-8 encoding, becomes U+FFFD (`%EF%BF%BD`).
  */
 export function artifactUri(file: string): string {
   return file
+    .replace(LONE_SURROGATE, '\ufffd')
     .replace(/\\/g, '/')
     .split('/')
     .filter((segment) => segment !== '' && segment !== '.')
     .map((segment) => encodeURIComponent(segment))
     .join('/');
 }
+
+/** A high surrogate not followed by a low one, or a low surrogate not after a high one. */
+const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
 
 /** SARIF §3.11.5: literal `{` and `}` in a message are written as `{{` and `}}`. */
 function escapePlaceholders(text: string): string {

@@ -123,8 +123,9 @@ function safeUrl(url: string | undefined): string | undefined {
   if (url === undefined || !URL.canParse(url)) return undefined;
   const parsed = new URL(url);
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return undefined;
-  // `href` percent-encodes spaces and `<`; encode `>` too so it cannot end the `<...>` destination.
-  return parsed.href.replace(/>/g, '%3E');
+  // `href` percent-encodes spaces and `<`; encode `>` too so it cannot end the `<...>` destination,
+  // and `\` (kept in a query or fragment), which would escape the closing `>` and break the link.
+  return parsed.href.replace(/>/g, '%3E').replace(/\\/g, '%5C');
 }
 
 /**

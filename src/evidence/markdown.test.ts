@@ -192,3 +192,15 @@ test('only http(s) links become Markdown links', () => {
   assert.ok(body.includes('- [odd](<https://example.com/a%20b%3Ec>)'));
   assert.ok(!body.includes('javascript:'));
 });
+
+test('a backslash in a link URL is encoded so it cannot escape the closing >', () => {
+  // Found by the FC-044 fuzz test: WHATWG URLs keep `\\` in a query or fragment, and `\\>` does not end a `<...>` destination.
+  const body = renderMarkdown({
+    ...sample,
+    subject: { kind: 'package', name: 'left-pad', url: 'https://example.com/?q=a\\' },
+    findings: [finding({ links: [{ label: 'docs', url: 'https://example.com/p#frag\\' }] })],
+  });
+  assert.ok(body.includes('for package [left-pad](<https://example.com/?q=a%5C>).'), body);
+  assert.ok(body.includes('- [docs](<https://example.com/p#frag%5C>)'), body);
+  assert.ok(!/\\>\)/.test(body));
+});

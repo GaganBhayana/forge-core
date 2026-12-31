@@ -249,6 +249,9 @@ test('artifactUri makes a relative URI reference from a path', () => {
   assert.equal(artifactUri('//evil.com/x'), 'evil.com/x');
   assert.equal(artifactUri('\\\\server\\share\\x'), 'server/share/x');
   assert.equal(artifactUri('a//b/./c/'), 'a/b/c');
+  // Found by the FC-044 fuzz test: encodeURIComponent throws URIError on a lone surrogate.
+  assert.equal(artifactUri('a\ud800b/c\udc00.ts'), 'a%EF%BF%BDb/c%EF%BF%BD.ts');
+  assert.equal(artifactUri('\u{1f600}.ts'), '%F0%9F%98%80.ts');
   // Every output must parse as a URL relative to a base, staying a path under it.
   const cases: [string, string][] = [
     ['a b/c', 'a b/c'],
