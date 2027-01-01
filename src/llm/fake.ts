@@ -50,6 +50,7 @@ export class FakeLlmProvider implements LlmProvider {
     }
   }
 
+  /** Records the request and answers with the next queued reply or the handler's; a `ForgeError` reply is returned as an error. */
   async complete(request: CompletionRequest): Promise<Result<Completion, ForgeError>> {
     const index = this.requests.length;
     this.requests.push(request);

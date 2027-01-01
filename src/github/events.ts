@@ -176,10 +176,15 @@ export interface UnknownEvent extends EventBase {
   readonly type: 'unknown';
 }
 
+/** A parsed `pull_request` delivery. */
 export type PullRequestEvent = KnownEvent<'pull_request', PullRequestPayload>;
+/** A parsed `issue_comment` delivery. */
 export type IssueCommentEvent = KnownEvent<'issue_comment', IssueCommentPayload>;
+/** A parsed `check_suite` delivery. */
 export type CheckSuiteEvent = KnownEvent<'check_suite', CheckSuitePayload>;
+/** A parsed `push` delivery. */
 export type PushEvent = KnownEvent<'push', PushPayload>;
+/** A parsed `installation` delivery. */
 export type InstallationEvent = KnownEvent<'installation', InstallationPayload>;
 
 /** A parsed delivery. Switch on `type` to narrow the payload. */

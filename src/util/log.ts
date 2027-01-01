@@ -27,9 +27,13 @@ export interface LoggerOptions {
 /** A JSON-lines logger. Every line is passed through the secret redactor. */
 export interface Logger {
   readonly level: LogLevel;
+  /** Writes a `debug` line when the logger's level lets it through. */
   debug(msg: string, fields?: LogFields): void;
+  /** Writes an `info` line when the logger's level lets it through. */
   info(msg: string, fields?: LogFields): void;
+  /** Writes a `warn` line when the logger's level lets it through. */
   warn(msg: string, fields?: LogFields): void;
+  /** Writes an `error` line; every level lets it through. */
   error(msg: string, fields?: LogFields): void;
   /** Returns a logger that adds `fields` to every line; the parent is unchanged. */
   child(fields: LogFields): Logger;
