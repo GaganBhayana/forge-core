@@ -311,7 +311,7 @@ First the GitHub calls the products are waiting for (PLAN, Modules), then PLAN's
 - Acceptance: one fuzz test per target inside `npm run check`, all of them together still under the FC-038 time budget, and a table case for every bug found.
 
 ### FC-040 Public API review and surface snapshot
-- Status: review (PR #51)
+- Status: done (PR #51)
 - Size: S
 - Depends on: FC-037
 - Goal: before v1.0, review every export for names, consistency (result types, option names) and TSDoc, and add a test that lists each entry point's exported names against a committed snapshot so later changes are deliberate. Record breaking changes made in the CHANGELOG.
