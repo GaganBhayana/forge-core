@@ -47,7 +47,7 @@ forge-core is the shared engine for five tools (proof, bumpfix, flakehound, tool
 ## Quality bar
 
 - Every module has unit tests; parsers have table-driven tests with hostile inputs.
-- Public functions have TSDoc comments.
+- Public functions have TSDoc comments (checked by `src/api-surface.test.ts`, which also pins the exported names in `test/fixtures/api-surface.json`).
 - `npm run check` (type-check + tests) passes on every commit to `main`.
 
 ## How products consume it

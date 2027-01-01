@@ -46,6 +46,7 @@ export class FakeHttpClient implements HttpClient {
     }
   }
 
+  /** Records the request and answers with the next queued reply or the handler's; a `ForgeError` reply is returned as an error. */
   async request(request: HttpRequest): Promise<Result<HttpResponse, ForgeError>> {
     const index = this.requests.length;
     this.requests.push(request);

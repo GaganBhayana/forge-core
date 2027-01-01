@@ -71,5 +71,6 @@ export interface RunOutput {
  * invalid options are programmer errors and throw.
  */
 export interface Runner {
+  /** Runs `command` with `args` as an argument array (never through a shell) and returns its exit status and output. */
   run(command: string, args: readonly string[], options: RunOptions): Promise<Result<RunOutput, ForgeError>>;
 }

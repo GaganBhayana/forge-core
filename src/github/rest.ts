@@ -315,6 +315,7 @@ export interface GitHubRestOptions extends BackoffOptions {
 
 /** The GitHub REST calls the products need. Every call returns a `Result`. */
 export interface GitHubRest {
+  /** Reads one pull request; a missing one is `NOT_FOUND`. */
   getPullRequest(ref: RepoRef, number: number): Promise<Result<PullRequest, ForgeError>>;
   /** Pull requests of a repository, following `Link` pagination until `limit` are read. */
   listPullRequests(ref: RepoRef, options: ListPullRequestsOptions): Promise<Result<PullRequestListItem[], ForgeError>>;
@@ -334,10 +335,13 @@ export interface GitHubRest {
   listPullRequestFiles(ref: RepoRef, number: number): Promise<Result<PullRequestFile[], ForgeError>>;
   /** All comments on an issue or PR conversation, oldest first, following `Link` pagination. */
   listIssueComments(ref: RepoRef, issueNumber: number): Promise<Result<IssueComment[], ForgeError>>;
+  /** Posts a comment on an issue or PR. */
   createIssueComment(ref: RepoRef, issueNumber: number, body: string): Promise<Result<IssueComment, ForgeError>>;
+  /** Replaces the body of an issue or PR comment. */
   updateIssueComment(ref: RepoRef, commentId: number, body: string): Promise<Result<IssueComment, ForgeError>>;
   /** Deletes an issue or PR comment. */
   deleteIssueComment(ref: RepoRef, commentId: number): Promise<Result<void, ForgeError>>;
+  /** Creates a pull request review, optionally with inline comments; see {@link CreateReviewInput}. */
   createReview(ref: RepoRef, number: number, input: CreateReviewInput): Promise<Result<PullRequestReview, ForgeError>>;
   /** Adds labels to an issue or PR and returns every label it now has. */
   addLabels(ref: RepoRef, issueNumber: number, labels: readonly string[]): Promise<Result<string[], ForgeError>>;

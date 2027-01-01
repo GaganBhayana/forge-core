@@ -176,6 +176,7 @@ export interface ActionsRunOutput {
 
 /** Runs one job per call in a repository's own GitHub Actions workflow. */
 export interface ActionsDispatchRunner {
+  /** Dispatches the workflow once, waits for its run to finish and returns the run's jobs (and artifacts when `collect` is set). */
   run(options?: ActionsRunOptions): Promise<Result<ActionsRunOutput, ForgeError>>;
 }
 

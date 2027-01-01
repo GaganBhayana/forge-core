@@ -50,6 +50,7 @@ export interface Completion {
 export interface LlmProvider {
   /** Short provider name for logs, for example `anthropic` or `fake`. */
   readonly name: string;
+  /** Sends one completion request and returns the answer with its usage and cost. */
   complete(request: CompletionRequest): Promise<Result<Completion, ForgeError>>;
 }
 

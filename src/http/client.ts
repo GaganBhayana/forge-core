@@ -35,6 +35,7 @@ export interface HttpResponse {
  * what a 404 means.
  */
 export interface HttpClient {
+  /** Sends one request; see the interface for which outcomes are errors. */
   request(request: HttpRequest): Promise<Result<HttpResponse, ForgeError>>;
 }
 

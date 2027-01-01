@@ -57,6 +57,7 @@ export interface DeadLetter<P> {
 export interface QueueStats {
   /** Waiting for a free slot. */
   readonly queued: number;
+  /** Being handled now. */
   readonly running: number;
   /** Waiting out a backoff before the next attempt. */
   readonly delayed: number;
@@ -110,6 +111,7 @@ export interface MemoryQueue<P> {
    * {@link MemoryQueue.close}. Throws for a non-string key or invalid `maxAttempts`.
    */
   enqueue(payload: P, options?: EnqueueOptions): Result<Enqueued, ForgeError>;
+  /** Counts the jobs that are queued, running, delayed and dead-lettered right now. */
   stats(): QueueStats;
   /** A copy of the dead-letter list, oldest first. */
   deadLetters(): readonly DeadLetter<P>[];
