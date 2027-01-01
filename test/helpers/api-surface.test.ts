@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
-import { createApiProgram, diffSurface, findUndocumented, readSurface } from './api-surface.ts';
+import { createApiProgram, diffSurface, findUndocumented, readSurface, strayNamespaces } from './api-surface.ts';
 
 const tsconfig = fileURLToPath(new URL('../../tsconfig.json', import.meta.url));
 const entries = {
@@ -19,14 +19,21 @@ test('readSurface lists every export with its kind, types included', () => {
       Thing: 'interface',
       documented: 'function',
       inner: 'namespace',
+      stray: 'namespace',
       undocumented: 'function',
     },
     './inner': { Name: 'type' },
   });
 });
 
-test('findUndocumented reports an exported function and public methods without TSDoc', () => {
-  assert.deepEqual(findUndocumented(program, entries), ['. Box.shake', '. Thing.write', '. undocumented']);
+test('findUndocumented reports an exported function and public methods and accessors without TSDoc', () => {
+  assert.deepEqual(findUndocumented(program, entries), ['. Box.shake', '. Box.weight', '. Thing.write', '. undocumented']);
+});
+
+test('strayNamespaces reports a namespace export whose module is not an entry point', () => {
+  // stray.ts has an undocumented function that findUndocumented cannot see, which is why this check exists.
+  assert.deepEqual(strayNamespaces(program, entries), ['. stray']);
+  assert.deepEqual(strayNamespaces(program, { ...entries, './stray': fileURLToPath(new URL('../fixtures/api-surface/stray.ts', import.meta.url)) }), []);
 });
 
 test('diffSurface reports added, removed and changed exports', () => {

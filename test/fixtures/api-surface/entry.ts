@@ -40,6 +40,15 @@ export class Box implements Thing {
 
   shake(): void {}
 
+  /** Documented getter. */
+  get label(): string {
+    return 'box';
+  }
+
+  get weight(): number {
+    return 0;
+  }
+
   private hidden(): void {}
 }
 
@@ -49,3 +58,5 @@ export type Pair = readonly [number, number];
 export const Pair = { of: (a: number, b: number): Pair => [a, b] };
 
 export * as inner from './inner.ts';
+/** A namespace whose module is not an entry point. */
+export * as stray from './stray.ts';

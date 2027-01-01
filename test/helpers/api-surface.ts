@@ -106,12 +106,13 @@ function isPublicMember(member: ts.ClassElement | ts.TypeElement): boolean {
   return (flags & (ts.ModifierFlags.Private | ts.ModifierFlags.Protected)) === 0;
 }
 
-/** Undocumented methods of an exported class or interface, as `Owner.method`. */
+/** Undocumented methods and accessors of an exported class or interface, as `Owner.method`. */
 function undocumentedMethods(owner: string, declaration: ts.Declaration, checker: ts.TypeChecker): string[] {
   if (!ts.isClassDeclaration(declaration) && !ts.isInterfaceDeclaration(declaration)) return [];
   const missing: string[] = [];
   for (const member of declaration.members) {
-    const isMethod = ts.isMethodDeclaration(member) || ts.isMethodSignature(member);
+    const isMethod =
+      ts.isMethodDeclaration(member) || ts.isMethodSignature(member) || ts.isGetAccessorDeclaration(member) || ts.isSetAccessorDeclaration(member);
     if (!isMethod || member.name === undefined || !isPublicMember(member)) continue;
     const symbol = checker.getSymbolAtLocation(member.name);
     if (symbol === undefined || !hasDoc(symbol, checker)) missing.push(`${owner}.${member.name.getText()}`);
@@ -121,8 +122,9 @@ function undocumentedMethods(owner: string, declaration: ts.Declaration, checker
 
 /**
  * Lists public API without a TSDoc comment, as `entry name` strings: every exported name except
- * namespaces (their modules are entry points of their own), and every public method of an
- * exported class or interface. Constructors are covered by their class's comment.
+ * namespaces (their modules must be entry points of their own; see {@link strayNamespaces}), and
+ * every public method or accessor of an exported class or interface. Constructors are covered by
+ * their class's comment.
  */
 export function findUndocumented(program: ts.Program, entries: Readonly<Record<string, string>>): string[] {
   const checker = program.getTypeChecker();
@@ -137,4 +139,21 @@ export function findUndocumented(program: ts.Program, entries: Readonly<Record<s
     }
   }
   return [...missing].sort();
+}
+
+/**
+ * Lists namespace exports whose module is not one of the entry files, as `entry name` strings.
+ * Such a namespace's names would be neither pinned nor checked for TSDoc.
+ */
+export function strayNamespaces(program: ts.Program, entries: Readonly<Record<string, string>>): string[] {
+  const entryFiles = new Set(Object.values(entries).map((file) => program.getSourceFile(file)?.fileName));
+  const stray: string[] = [];
+  for (const [entry, file] of Object.entries(entries)) {
+    for (const { name, symbol } of exportsOf(program, file)) {
+      if (kindOf(symbol) !== 'namespace') continue;
+      const modules = (symbol.declarations ?? []).filter(ts.isSourceFile);
+      if (modules.length === 0 || modules.some((module) => !entryFiles.has(module.fileName))) stray.push(`${entry} ${name}`);
+    }
+  }
+  return stray.sort();
 }

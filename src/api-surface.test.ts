@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createApiProgram, diffSurface, findUndocumented, readSurface, type ApiSurface } from '../test/helpers/api-surface.ts';
+import { createApiProgram, diffSurface, findUndocumented, readSurface, strayNamespaces, type ApiSurface } from '../test/helpers/api-surface.ts';
 
 // The public API is what package.json `exports` reaches. Its names are committed in
 // test/fixtures/api-surface.json so that adding, removing or retyping an export is a
@@ -17,7 +17,9 @@ async function entryFiles(): Promise<Record<string, string>> {
   const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8')) as { exports: Record<string, unknown> };
   const entries: Record<string, string> = {};
   for (const [name, target] of Object.entries(pkg.exports)) {
-    if (typeof target !== 'object' || target === null) continue;
+    // Only package.json itself may be a plain path; every code entry needs its source condition.
+    if (name === './package.json') continue;
+    assert.ok(typeof target === 'object' && target !== null, `${name} has conditional targets`);
     const source = (target as Record<string, unknown>)['forge-core-source'];
     assert.equal(typeof source, 'string', `${name} has a forge-core-source target`);
     entries[name] = join(root, source as string);
@@ -50,6 +52,10 @@ test('exported names match the committed API surface snapshot', async () => {
     `The public API changed. If this is deliberate, add a CHANGELOG line (a removal or change is breaking) and run UPDATE_API_SURFACE=1 npm test.\n${lines.join('\n')}`,
   );
   assert.deepEqual(actual, expected, 'the snapshot is sorted and formatted as the test writes it');
+});
+
+test('every namespace export is an entry point of its own, so its names are pinned and checked', () => {
+  assert.deepEqual(strayNamespaces(program, entries), []);
 });
 
 test('every exported name and public method has a TSDoc comment', () => {
