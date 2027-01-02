@@ -318,23 +318,30 @@ First the GitHub calls the products are waiting for (PLAN, Modules), then PLAN's
 - Acceptance: the snapshot test fails on an added or removed export; a test fails on an exported function without a TSDoc comment.
 
 ### FC-041 Documentation pages and examples for every module
-- Status: todo
+- Status: review
 - Size: M
 - Depends on: FC-040
-- Goal: `docs/` gets one page per entry point (what it does, the main calls, errors, security notes) linked from the README, with a runnable example for each module that has none.
+- Goal: `docs/` gets one page per entry point (what it does, the main calls, errors, security notes) linked from the README, with a runnable example for each module that has none. Split on 2027-01-02: this part adds the link checker (`test/helpers/links.ts`, reusable by FC-D1 and FC-D2) and `docs/modules/` pages for `util`, `schema`, `config`, `http`, `evidence` and `queue`, with new examples for `util`, `http` and `schema`; the `github`, `llm`, `sandbox` and root pages are FC-041b.
 - Acceptance: examples run by the examples test; a test checks every relative link and anchor in `README.md` and `docs/`.
+
+### FC-041b Module pages for github, llm, sandbox and the root entry point
+- Status: todo
+- Size: M
+- Depends on: FC-041
+- Goal: finish FC-041: `docs/modules/github.md` (webhooks, events, dedup, the REST client calls with the permissions each needs, sticky comments, check runs, App JWTs and installation tokens, `createApp`), `llm.md` (providers, `createProvider`, pricing, `completeJson`, cache, budget, the injection guard), `sandbox.md` (the three runners, `withRunLimits`, `collect`, `readZip`; link `docs/actions-runner.md` rather than repeating it) and `index.md` for the root `forge-core` entry point (`VERSION`, the top-level utilities and the module namespaces). Each page follows the FC-041 layout and `test/docs.test.ts` checks it; add an example for any call a page shows that no example covers. Remove the "Planned (FC-041b)" notes from the README and `docs/modules/README.md`, and add a test that every `package.json` entry point has a module page.
+- Acceptance: the docs test passes with one page per entry point in `package.json`; every code sample is an example file run by the examples test.
 
 ### FC-042 npm publish readiness
 - Status: todo
 - Size: S
-- Depends on: FC-041
+- Depends on: FC-041b
 - Goal: make the package ready to publish to npm without publishing it: check the `files` list and `exports` against `npm pack --dry-run`, and add a release workflow that runs only on a published GitHub release with provenance and trusted publishing. Publishing and the npm account setup stay with the owner; document those steps in `docs/releasing.md`.
 - Acceptance: a test checks that every `exports` target is covered by `files`; the workflow has no stored token and minimal permissions.
 
 ### FC-045 Stability policy and v1.0 notes
 - Status: todo
 - Size: S
-- Depends on: FC-039, FC-040, FC-041, FC-042, FC-044
+- Depends on: FC-039, FC-040, FC-041b, FC-042, FC-044
 - Goal: the last M5 step in PLAN (v1.0). `docs/stability.md` says what 1.x promises: the export snapshot from FC-040 is the public API, which changes are breaking (a removed or renamed export, a changed error code or `details` field, a stricter input check), how deprecations are marked (TSDoc `@deprecated` and a CHANGELOG line, kept for at least one minor release) and which Node versions are supported. The CHANGELOG gets a dated `[1.0.0]` section summarising the API by entry point and every breaking change since 0.4.0, and the version is bumped. Tagging, the GitHub release and the npm publish stay with the owner (FC-042's `docs/releasing.md`).
 - Acceptance: a test checks that every export marked `@deprecated` has a CHANGELOG line naming it; `docs/stability.md` is linked from the README and passes the FC-041 link check; `npm pack --dry-run` lists only `files` entries.
 
