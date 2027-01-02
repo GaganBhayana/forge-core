@@ -11,6 +11,7 @@ test('extractLinks finds inline links, images, angle-bracket targets and referen
     'A [spaced target](<docs/my page.md>) and [`a[0]`](#arrays).',
     '',
     '[ref]: ../other.md#top',
+    'A [parenthesised](docs/a(b).md "T") target and [after](c.md).',
   ].join('\n');
   assert.deepEqual(extractLinks(markdown), [
     { target: 'docs/PLAN.md', line: 1 },
@@ -18,7 +19,14 @@ test('extractLinks finds inline links, images, angle-bracket targets and referen
     { target: 'docs/my page.md', line: 2 },
     { target: '#arrays', line: 2 },
     { target: '../other.md#top', line: 4 },
+    { target: 'docs/a(b).md', line: 5 },
+    { target: 'c.md', line: 5 },
   ]);
+});
+
+test('extractLinks skips footnote definitions but keeps links inside them', () => {
+  const markdown = ['A claim.[^1] Another.[^note]', '', '[^1]: See the spec.', '[^note]: Details in [the guide](docs/guide.md).'].join('\n');
+  assert.deepEqual(extractLinks(markdown), [{ target: 'docs/guide.md', line: 4 }]);
 });
 
 test('extractLinks ignores links inside fenced code and inline code', () => {

@@ -20,12 +20,16 @@ const EXTERNAL = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
 
 /**
  * Inline links and images `[text](target "title")`, with the target optionally in `<...>`.
- * The text may hold one level of brackets, as in `[`a[0]`](x)`.
+ * The text may hold one level of brackets, as in `[`a[0]`](x)`, and a bare target one level
+ * of balanced parentheses, as in `(docs/a(b).md)`.
  */
-const INLINE_LINK = /!?\[(?:[^[\]]|\[[^\]]*\])*\]\(\s*(?:<([^>\n]*)>|([^\s)]*))(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/g;
+const INLINE_LINK = /!?\[(?:[^[\]]|\[[^\]]*\])*\]\(\s*(?:<([^>\n]*)>|((?:[^\s()]|\([^\s()]*\))*))(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/g;
 
-/** Reference definitions `[label]: target` at the start of a line. */
-const REFERENCE_DEFINITION = /^ {0,3}\[[^\]]+\]:\s*(?:<([^>\n]*)>|(\S+))/;
+/**
+ * Reference definitions `[label]: target` at the start of a line. A label starting with `^`
+ * is a footnote definition (`[^1]: text`), whose text is not a link.
+ */
+const REFERENCE_DEFINITION = /^ {0,3}\[(?!\^)[^\]]+\]:\s*(?:<([^>\n]*)>|(\S+))/;
 
 /** `id="..."` or `name="..."` on an HTML element, which GitHub also accepts as an anchor. */
 const HTML_ANCHOR = /<[a-z][^>]*\s(?:id|name)="([^"]+)"/gi;
@@ -94,6 +98,8 @@ export function headingSlug(heading: string): string {
 /**
  * Every anchor a Markdown file offers: one per ATX heading (`#` to `######`) outside code,
  * with `-1`, `-2` ... added to repeats as GitHub does, plus HTML `id` and `name` attributes.
+ * Setext headings (text underlined with `===` or `---`) are not read, so a link to one is
+ * reported as broken; use `#` headings in pages that are linked to.
  */
 export function anchorsOf(markdown: string): Set<string> {
   const anchors = new Set<string>();
