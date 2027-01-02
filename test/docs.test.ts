@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ERROR_CODES } from '../src/util/errors.ts';
 import { checkLinks, extractLinks, formatBrokenLinks } from './helpers/links.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -48,5 +49,27 @@ test('every module page names its entry point and has main calls, errors and an 
       assert.match(text, new RegExp(`^${heading}\\n`, 'm'), `${page} has no "${heading}" section`);
     }
     assert.match(text, /```ts\n\/\/ examples\/[\w-]+\.ts\n/, `${page} shows no example file`);
+  }
+});
+
+/** The string members of `export type <name> = | 'a' | 'b' ...;` in a source file. */
+async function unionMembers(file: string, name: string): Promise<string[]> {
+  const source = await readFile(join(root, file), 'utf8');
+  const body = new RegExp(`export type ${name} =([^;]*);`).exec(source)?.[1];
+  assert.ok(body !== undefined, `${file} has no type ${name}`);
+  return [...body.matchAll(/'([a-z_]+)'/g)].map((match) => match[1] ?? '');
+}
+
+test('the module pages name every error and issue code the source defines', async () => {
+  const pages: [string, string[]][] = [
+    ['util.md', [...ERROR_CODES]],
+    ['schema.md', await unionMembers('src/schema/schema.ts', 'SchemaIssueCode')],
+    ['config.md', await unionMembers('src/config/yaml.ts', 'YamlErrorCode')],
+  ];
+  for (const [page, codes] of pages) {
+    assert.ok(codes.length >= 8, `${page}: found only ${codes.length} codes`);
+    const text = await readFile(join(root, `docs/modules/${page}`), 'utf8');
+    const missing = codes.filter((code) => !text.includes(`\`${code}\``));
+    assert.deepEqual(missing, [], `${page} does not name ${missing.join(', ')}`);
   }
 });

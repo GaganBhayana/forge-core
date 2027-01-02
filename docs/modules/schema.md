@@ -33,7 +33,8 @@ Building a schema that can never pass throws a `RangeError`: a non-finite bound,
 
 ## Security notes
 
-- Messages describe the expected type and the kind of value received (`expected string, received number`); they never quote a string from the input, so they are safe to show for untrusted data. A `pattern` issue names the schema's pattern, and an enum issue lists the allowed values.
+- Messages describe the expected type and the kind of value received (`expected string, received number`); they never quote a string from the input. A `pattern` issue names the schema's pattern, and an enum issue lists the allowed values.
+- **`path` can hold keys from the input**: an `unknown_key` issue names the unknown key, and keys of objects inside arrays or records appear in longer paths. `formatPath` JSON-quotes a key that is not an identifier, so control characters come out escaped, but Markdown does not: a key `[x](https://example.com)` is still a link. Escape paths (for example with `escapeText` from [forge-core/evidence](evidence.md)) before putting them in a comment or check run.
 - The result is a new object: it holds only the keys in the shape, built with `Object.fromEntries`, so a `__proto__` key in the input is data and cannot change a prototype.
 - Arrays, dates, maps and class instances are refused where a plain object is expected.
 - `maxIssues` caps the work for a huge invalid input: checking stops once the list is full.

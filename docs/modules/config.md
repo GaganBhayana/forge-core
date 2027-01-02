@@ -21,7 +21,7 @@ import { formatYamlError, loadConfig, parseYaml } from 'forge-core/config';
 
 Supported: block mappings and lists, single-line flow collections (`[a, b]`, `{ k: v }`), plain, single-quoted and double-quoted scalars, `|` and `>` block scalars (with `-` and `+` chomping), comments, and one optional `---` document marker. Plain scalars resolve with the YAML 1.2 core schema, so `true`, `false`, `null`, `~` and numbers are typed while `yes`, `no` and `on` stay strings. Keys are always strings.
 
-Refused, each with its own error code: anchors (`anchor`), aliases (`alias`), tags (`tag`), directives (`directive`), more than one document (`multiple_documents`), complex keys (`complex_key`), merge keys (`merge_key`), duplicate keys (`duplicate_key`), tab indentation (`tab_indent`), inconsistent indentation (`bad_indentation`), control characters (`invalid_character`), numbers a JSON value cannot hold (`number_out_of_range`) and features such as multi-line plain, quoted or flow values (`syntax`, `unterminated_string`, `unterminated_flow` or `unsupported`). Use a `|` or `>` block scalar for long text. The limits give `too_large`, `line_too_long` and `too_deep`.
+Refused, each with its own error code: anchors (`anchor`), aliases (`alias`), tags (`tag`), directives (`directive`), more than one document (`multiple_documents`), complex keys (`complex_key`), merge keys (`merge_key`), duplicate keys (`duplicate_key`), a bad `\` escape in a double-quoted string (`invalid_escape`), tab indentation (`tab_indent`), inconsistent indentation (`bad_indentation`), control characters (`invalid_character`), numbers a JSON value cannot hold (`number_out_of_range`) and features such as multi-line plain, quoted or flow values (`syntax`, `unterminated_string`, `unterminated_flow` or `unsupported`). Use a `|` or `>` block scalar for long text. The limits give `too_large`, `line_too_long` and `too_deep`.
 
 ## Errors
 
@@ -34,7 +34,8 @@ Limits that are not positive integers throw a `RangeError`; nothing else throws.
 
 ## Security notes
 
-- **Messages never quote the input**, only its position, so they are safe to show or log for files from untrusted repositories.
+- **YAML messages never quote the input**, only its position, so they are safe to show or log for files from untrusted repositories.
+- **Schema issue paths can**: a `{ kind: 'schema' }` error's `path` is built from the file's keys, so with `unknownKeys: 'reject'` a misspelt or hostile key appears in it (see [schema security notes](schema.md#security-notes)). Escape paths before putting them in Markdown.
 - **Time is linear in the input**, and the size, line length and depth limits bound the work, so a hostile file cannot make the parser hang or run out of stack. A fuzz test (`src/config/yaml.fuzz.test.ts`) runs mutated documents on every check.
 - **No aliases**, so there is no "billion laughs" expansion, and no tags, so a file cannot ask for a type.
 - A `__proto__` key is stored as an ordinary own property; it never changes an object's prototype.

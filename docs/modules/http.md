@@ -36,7 +36,7 @@ Invalid client options (`timeoutMs` or `maxResponseBytes` that is not a positive
 ## Security notes
 
 - **Redirects are never followed** (`redirect: 'manual'`). A 3xx comes back as a response, so an `authorization` header can never be carried to another host.
-- **Bodies are capped.** The default cap is 10 MB; a request can set its own `maxResponseBytes`. A `content-length` over the cap is refused before the body is read, and a body that grows past it while streaming is cut off.
+- **Bodies are capped.** The default cap is 10 MiB (10,485,760 bytes); a request can set its own `maxResponseBytes`. A `content-length` over the cap is refused before the body is read, and a body that grows past it while streaming is cut off.
 - **Error messages leave out the query string and headers**: they name only the method, origin and path, so tokens in a URL or header do not reach logs.
 - Response bodies are untrusted text. Parse them defensively, for example with a [schema](schema.md).
 
@@ -48,13 +48,20 @@ This example reads the version the npm registry tags `latest` for a package. The
 // examples/http.ts
 import { ForgeError, err, ok, type Result } from 'forge-core';
 import type { HttpClient } from 'forge-core/http';
+import { object, parse, string } from 'forge-core/schema';
 
 const PACKAGE_NAME = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/;
+
+/** The part of the registry's answer this example reads; other keys are dropped. */
+const latestManifest = object({
+  version: string({ min: 5, max: 256, pattern: /\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]*)?/ }),
+});
 
 /**
  * Reads the version the npm registry tags `latest` for a package. The client returns any
  * HTTP status as a success, so this function decides what a 404 means; transport
  * failures (network, timeout, an oversized body) arrive as errors and pass through.
+ * The body is untrusted, so its `version` is checked with a schema before it is returned.
  */
 export async function latestVersion(http: HttpClient, name: string): Promise<Result<string, ForgeError>> {
   if (name.length > 214 || !PACKAGE_NAME.test(name)) return err(new ForgeError('INVALID_INPUT', 'not a valid npm package name'));
@@ -69,13 +76,14 @@ export async function latestVersion(http: HttpClient, name: string): Promise<Res
   const { status, body } = response.value;
   if (status === 404) return err(new ForgeError('NOT_FOUND', `no package ${name} on npm`));
   if (status !== 200) return err(new ForgeError('UPSTREAM', `npm registry answered ${status}`));
-  let version: unknown;
+  let json: unknown;
   try {
-    version = (JSON.parse(body) as { version?: unknown }).version;
+    json = JSON.parse(body);
   } catch {
-    version = undefined;
+    return err(new ForgeError('UPSTREAM', 'npm registry sent something other than JSON'));
   }
-  return typeof version === 'string' ? ok(version) : err(new ForgeError('UPSTREAM', 'npm registry sent an unexpected answer'));
+  const manifest = parse(latestManifest, json);
+  return manifest.ok ? ok(manifest.value.version) : err(new ForgeError('UPSTREAM', 'npm registry sent an unexpected answer'));
 }
 ```
 

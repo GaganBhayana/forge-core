@@ -363,6 +363,18 @@ test('http example maps statuses, passes transport errors through and sends noth
   assert.equal(http.requests.length, 4);
 });
 
+test('http example refuses a version that is missing, oversized or not semver-shaped', async () => {
+  const bodies = [{}, { version: 2 }, { version: 'latest' }, { version: `1.0.0-${'x'.repeat(300)}` }, { version: '1.0.0\n<b>' }, null];
+  const http = new FakeHttpClient(bodies.map((body) => jsonResponse(200, body)));
+  for (const body of bodies) {
+    const result = await latestVersion(http, 'left-pad');
+    assert.equal(!result.ok && result.error.code, 'UPSTREAM', JSON.stringify(body));
+    assert.doesNotMatch(!result.ok ? result.error.message : '', /latest|xxx|<b>/);
+  }
+  const prerelease = new FakeHttpClient([jsonResponse(200, { version: '3.0.0-rc.1+build.5', name: 'left-pad', extra: true })]);
+  assert.deepEqual(await latestVersion(prerelease, 'left-pad'), { ok: true, value: '3.0.0-rc.1+build.5' });
+});
+
 test('schema example parses a verdict and reports every problem with its path', () => {
   assert.deepEqual(readVerdict('{"version":1,"label":"needs-info","score":55,"reasons":["no test"],"closesIssue":null}'), {
     ok: true,
