@@ -318,7 +318,7 @@ First the GitHub calls the products are waiting for (PLAN, Modules), then PLAN's
 - Acceptance: the snapshot test fails on an added or removed export; a test fails on an exported function without a TSDoc comment.
 
 ### FC-041 Documentation pages and examples for every module
-- Status: review (PR #52)
+- Status: done (PR #52)
 - Size: M
 - Depends on: FC-040
 - Goal: `docs/` gets one page per entry point (what it does, the main calls, errors, security notes) linked from the README, with a runnable example for each module that has none. Split on 2027-01-02: this part adds the link checker (`test/helpers/links.ts`, reusable by FC-D1 and FC-D2) and `docs/modules/` pages for `util`, `schema`, `config`, `http`, `evidence` and `queue`, with new examples for `util`, `http` and `schema`; the `github`, `llm`, `sandbox` and root pages are FC-041b.
