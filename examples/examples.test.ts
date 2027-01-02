@@ -4,12 +4,15 @@ import { readFile, readdir } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { ForgeError, createLogger, err } from 'forge-core';
+import { FakeClock, ForgeError, createLogger, err, ok } from 'forge-core';
 import { signBody } from 'forge-core/github';
 import { FakeHttpClient, jsonResponse } from 'forge-core/http';
 import { FakeLlmProvider } from 'forge-core/llm';
 import type { RunOptions, RunOutput, Runner } from 'forge-core/sandbox';
 import { readSettings } from './config.ts';
+import { latestVersion } from './http.ts';
+import { readVerdict } from './schema.ts';
+import { retryStep } from './util.ts';
 import { renderExampleReport } from './evidence.ts';
 import { summarise } from './llm.ts';
 import { providerFromYaml } from './provider.ts';
@@ -20,25 +23,43 @@ import { handleDelivery } from './webhook.ts';
 
 const root = new URL('../', import.meta.url);
 
-/** Code blocks in the README that start with a `// examples/<file>.ts` line, keyed by that path. */
-async function readmeExamples(): Promise<Map<string, string>> {
-  const readme = await readFile(new URL('README.md', root), 'utf8');
-  const blocks = new Map<string, string>();
-  for (const match of readme.matchAll(/```ts\n\/\/ (examples\/[\w-]+\.ts)\n([\s\S]*?)```/g)) {
-    blocks.set(match[1] ?? '', match[2] ?? '');
-  }
-  return blocks;
+/** The Markdown files that may show example files: the README and every page under docs/. */
+async function docFiles(): Promise<string[]> {
+  const pages = (await readdir(new URL('docs/', root), { recursive: true })).filter((name) => name.endsWith('.md'));
+  return ['README.md', ...pages.map((name) => `docs/${name}`)];
 }
 
-test('every top-level example file is shown in the README exactly as it is', async () => {
-  const blocks = await readmeExamples();
+/** Code blocks that start with a `// examples/<file>.ts` line, as `[doc, example path, code]`. */
+async function shownExamples(): Promise<[string, string, string][]> {
+  const shown: [string, string, string][] = [];
+  for (const doc of await docFiles()) {
+    const text = await readFile(new URL(doc, root), 'utf8');
+    for (const match of text.matchAll(/```ts\n\/\/ (examples\/[\w-]+\.ts)\n([\s\S]*?)```/g)) {
+      shown.push([doc, match[1] ?? '', match[2] ?? '']);
+    }
+  }
+  return shown;
+}
+
+test('every example shown in the README or docs/ is the file exactly as it is', async () => {
+  const shown = await shownExamples();
+  assert.ok(shown.length >= 4);
+  for (const [doc, path, code] of shown) {
+    let file: string;
+    try {
+      file = await readFile(new URL(path, root), 'utf8');
+    } catch {
+      assert.fail(`${doc} shows ${path}, which does not exist`);
+    }
+    assert.equal(code, file, `${doc} shows ${path} differently from the file`);
+  }
+});
+
+test('every top-level example file is shown in the README or a docs/ page', async () => {
+  const shownPaths = new Set((await shownExamples()).map(([, path]) => path));
   const files = (await readdir(new URL('examples/', root))).filter((name) => name.endsWith('.ts') && !name.endsWith('.test.ts'));
   assert.ok(files.length >= 4);
-  for (const name of files) {
-    const path = `examples/${name}`;
-    assert.equal(blocks.get(path), await readFile(new URL(path, root), 'utf8'), `${path} differs from the README`);
-  }
-  assert.equal(blocks.size, files.length, 'the README shows an example file that does not exist');
+  for (const name of files) assert.ok(shownPaths.has(`examples/${name}`), `examples/${name} is not shown in any doc`);
 });
 
 test('webhook example accepts a signed delivery and rejects a forged one', async () => {
@@ -259,4 +280,104 @@ test('provider example names a missing key variable and reports YAML errors', ()
   const bad = providerFromYaml('provider: &a anthropic\n', new FakeHttpClient([]), {});
   assert.equal(!bad.ok && bad.error.code, 'INVALID_INPUT');
   assert.match(!bad.ok ? bad.error.message : '', /^\.forge-llm\.yml:1:/);
+});
+
+test('util example retries a retryable failure, honours retry-after and masks secrets in the log', async () => {
+  const lines: string[] = [];
+  const clock = new FakeClock({ autoAdvance: true });
+  const replies = [
+    err(new ForgeError('UPSTREAM', 'bad gateway', { details: { token: 'ghs_abcdefghijklmnopqrstuvwxyz0123' } })),
+    err(new ForgeError('RATE_LIMITED', 'slow down', { retryAfterMs: 3_000 })),
+    ok('synced'),
+  ];
+  const attempts: number[] = [];
+  const result = await retryStep(
+    async (attempt) => {
+      attempts.push(attempt);
+      return replies[attempt - 1] ?? ok('extra');
+    },
+    { sink: (line) => lines.push(line), clock },
+  );
+  assert.deepEqual(result, { ok: true, value: 'synced' });
+  assert.deepEqual(attempts, [1, 2, 3]);
+  assert.ok((clock.sleeps[1] ?? 0) >= 3_000, 'the retry-after hint is waited on');
+  assert.equal(lines.length, 2);
+  const first = JSON.parse(lines[0] ?? '{}') as { level: string; component: string; attempt: number; error: { code: string; details: { token: string } } };
+  assert.equal(first.level, 'warn');
+  assert.equal(first.component, 'sync');
+  assert.equal(first.attempt, 1);
+  assert.equal(first.error.code, 'UPSTREAM');
+  assert.equal(first.error.details.token, '[REDACTED]');
+  assert.doesNotMatch(lines.join('\n'), /ghs_/);
+});
+
+test('util example returns a permanent failure at once and stops after 4 attempts', async () => {
+  let calls = 0;
+  const clock = new FakeClock({ autoAdvance: true });
+  const invalid = await retryStep(
+    async () => {
+      calls += 1;
+      return err(new ForgeError('INVALID_INPUT', 'bad request'));
+    },
+    { sink: () => undefined, clock },
+  );
+  assert.equal(!invalid.ok && invalid.error.code, 'INVALID_INPUT');
+  assert.equal(calls, 1);
+
+  calls = 0;
+  const down = await retryStep(
+    async () => {
+      calls += 1;
+      return err(new ForgeError('TIMEOUT', 'no answer'));
+    },
+    { sink: () => undefined, clock },
+  );
+  assert.equal(!down.ok && down.error.code, 'TIMEOUT');
+  assert.equal(calls, 4);
+});
+
+test('http example reads the latest version and encodes a scoped name as one path segment', async () => {
+  const http = new FakeHttpClient([jsonResponse(200, { name: '@octo/tool', version: '2.1.0' })]);
+  assert.deepEqual(await latestVersion(http, '@octo/tool'), { ok: true, value: '2.1.0' });
+  assert.equal(http.requests[0]?.url, 'https://registry.npmjs.org/@octo%2Ftool/latest');
+  assert.equal(http.requests[0]?.method, 'GET');
+});
+
+test('http example maps statuses, passes transport errors through and sends nothing for a bad name', async () => {
+  const http = new FakeHttpClient([
+    jsonResponse(404, { error: 'Not found' }),
+    jsonResponse(503, {}),
+    { status: 200, headers: {}, body: '<html>' },
+    new ForgeError('TIMEOUT', 'GET https://registry.npmjs.org/left-pad/latest: no response within 30000 ms'),
+  ]);
+  const codes = [];
+  for (let i = 0; i < 4; i++) {
+    const result = await latestVersion(http, 'left-pad');
+    codes.push(!result.ok && result.error.code);
+  }
+  assert.deepEqual(codes, ['NOT_FOUND', 'UPSTREAM', 'UPSTREAM', 'TIMEOUT']);
+  for (const bad of ['../etc', 'Upper', '@scope/../x', `a${'b'.repeat(214)}`]) {
+    const result = await latestVersion(http, bad);
+    assert.equal(!result.ok && result.error.code, 'INVALID_INPUT', bad);
+  }
+  assert.equal(http.requests.length, 4);
+});
+
+test('schema example parses a verdict and reports every problem with its path', () => {
+  assert.deepEqual(readVerdict('{"version":1,"label":"needs-info","score":55,"reasons":["no test"],"closesIssue":null}'), {
+    ok: true,
+    value: { version: 1, label: 'needs-info', score: 55, reasons: ['no test'], closesIssue: null },
+  });
+  assert.deepEqual(readVerdict('{"version":2,"label":"merge","score":55.5,"reasons":["ok",3],"closesIssue":7,"extra":true}'), {
+    ok: false,
+    error: [
+      'version: expected 1',
+      'label: expected one of "review-now", "needs-info", "low-evidence"',
+      'score: expected integer, received 55.5',
+      'reasons[1]: expected string, received number',
+      'extra: unknown key',
+    ],
+  });
+  assert.deepEqual(readVerdict('not json'), { ok: false, error: ['(root): not valid JSON'] });
+  assert.deepEqual(readVerdict('[]'), { ok: false, error: ['(root): expected object, received array'] });
 });

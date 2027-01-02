@@ -33,9 +33,11 @@ The package is at 0.4.0 (see [CHANGELOG.md](CHANGELOG.md)); install `#v0.4.0` on
 
 Expected failures come back as a `Result` (`{ ok: true, value }` or `{ ok: false, error }`, where `error` is a `ForgeError` with a `code`); functions throw only for programmer errors.
 
+Module pages, each with the main calls, errors, security notes and a runnable example: [util](docs/modules/util.md), [schema](docs/modules/schema.md), [config](docs/modules/config.md), [http](docs/modules/http.md), [evidence](docs/modules/evidence.md) and [queue](docs/modules/queue.md) (index in [docs/modules/](docs/modules/README.md)). Pages for `github`, `llm`, `sandbox` and the root entry point are planned (FC-041b); this README covers them until then.
+
 ## Examples
 
-These are the files in [`examples/`](examples/); a test runs each one and checks that this README shows it unchanged.
+These are some of the files in [`examples/`](examples/); a test runs each one and checks that this README and the module pages show it unchanged. The module pages show the rest (`util.ts`, `http.ts` and `schema.ts`).
 
 For a complete GitHub App, see [`examples/hello-app/`](examples/hello-app/), which says hello on new pull requests with a sticky comment; [docs/hello-app.md](docs/hello-app.md) shows how to run it locally through a webhook proxy.
 

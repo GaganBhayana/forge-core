@@ -109,7 +109,7 @@ export function sarifLevel(severity: Severity): SarifLevel {
  * Text is copied as data (JSON escaping makes it safe). Curly braces in result messages
  * are doubled, because SARIF reads `{0}` in a message as an argument placeholder.
  *
- * The report is expected to be valid (see `validateReport`): a reversed line range is
+ * The report is expected to be valid (see `parseReport`): a reversed line range is
  * clamped, but other invalid values, such as `startLine: 0`, are copied as they are.
  */
 export function toSarif(report: Report): SarifLog {
